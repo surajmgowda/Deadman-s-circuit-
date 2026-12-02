@@ -1,0 +1,1193 @@
+import { SUPABASE_CONFIG, DIFFICULTIES, CONFIG_STORAGE_KEY } from "./config.js";
+import { SFX } from "./audio.js";
+import {
+  generateRuleBook,
+  generateBombInstance,
+  randomSeedCode,
+  solveWiresIndex,
+  solveButtonAction,
+  solveKeypadOrder,
+  solveSimonExpectedColor,
+  solveRadioFreqIndex,
+  solveVentAnswer,
+  RADIO_FREQS,
+  SIMON_COLORS
+} from "./rules.js";
+import {
+  loadProfile,
+  saveProfile,
+  getRankInfo,
+  recordMissionResult,
+  PATCHES,
+  MEDALS,
+  getPatchSvg
+} from "./profile.js";
+import { BookManual } from "./book.js";
+import { SupabaseRoom, computeVoiceCoopRoles } from "./multiplayer.js";
+import { BombScene3D, getLogicalPointer } from "./scene3d.js";
+
+// ===========================================================================
+// AUTOMATIC LANDSCAPE-BY-DEFAULT ENGINE (No rotation toggle button)
+// ===========================================================================
+const viewportRoot = document.getElementById("viewport-root");
+let scene3d = null;
+
+function applyAutoLandscape() {
+  const pw = window.innerWidth;
+  const ph = window.innerHeight;
+  const portrait = ph > pw;
+  if (portrait) {
+    viewportRoot.classList.add("is-rotated");
+    viewportRoot.style.width = `${ph}px`;
+    viewportRoot.style.height = `${pw}px`;
+  } else {
+    viewportRoot.classList.remove("is-rotated");
+    viewportRoot.style.width = `${pw}px`;
+    viewportRoot.style.height = `${ph}px`;
+  }
+  if (scene3d) scene3d.resize();
+}
+
+window.addEventListener("resize", applyAutoLandscape);
+window.addEventListener("orientationchange", () => setTimeout(applyAutoLandscape, 120));
+
+// Silent orientation lock attempt on first touch gesture (supported on Android Chrome/PWA)
+let orientationLockTried = false;
+window.addEventListener("pointerdown", () => {
+  if (orientationLockTried) return;
+  orientationLockTried = true;
+  if (screen.orientation && typeof screen.orientation.lock === "function") {
+    screen.orientation.lock("landscape").catch(() => {});
+  }
+}, { passive: true });
+
+// ===========================================================================
+// PWA SERVICE WORKER & INSTALL PROMPT
+// ===========================================================================
+let deferredInstallPrompt = null;
+const installBtn = document.getElementById("pwa-install-btn");
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  installBtn.classList.remove("hidden");
+});
+
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  installBtn.classList.add("hidden");
+  showToast("Deadman's Circuit installed as app!");
+});
+
+installBtn.addEventListener("click", async () => {
+  if (!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+  installBtn.classList.add("hidden");
+});
+
+// ===========================================================================
+// APPLICATION STATE
+// ===========================================================================
+let profile = loadProfile();
+let activeTab = "solo"; // "solo" | "voice" | "live"
+let selectedDiff = "veteran";
+
+// Active Round State
+let gameState = {
+  active: false,
+  mode: "solo",       // "solo" | "voice" | "live"
+  role: "solo",       // "solo" | "defuser" | "expert1" | "expert2" | "expert3"
+  totalPlayers: 1,
+  roundNumber: 1,
+  baseSeed: "",
+  seed: "",
+  difficulty: "veteran",
+  ruleBook: null,
+  bomb: null,
+  timeLeft: 255,
+  strikes: 0,
+  maxStrikes: 3,
+  lastTickSec: -1,
+  // Thermal Vent state
+  ventEnabled: false,
+  ventCooldown: 20,
+  ventActive: false,
+  ventTimer: 0,
+  ventPrompt: "VENT",
+  // Nightmare Blackout state
+  blackoutTimer: 40,
+  blackoutRemaining: 0,
+  // Voice Co-op squad persistence
+  voiceRoster: [],
+  voiceMyName: ""
+};
+
+let tickInterval = null;
+
+// ===========================================================================
+// DOM REFERENCES
+// ===========================================================================
+const $ = (id) => document.getElementById(id);
+
+const ui = {
+  lobbyOverlay: $("lobby-overlay"),
+  hudLayer: $("hud-layer"),
+  expertLayer: $("expert-layer"),
+  manualDrawer: $("manual-drawer"),
+  blackoutOverlay: $("blackout-overlay"),
+  toast: $("toast-msg"),
+  hoverPill: $("hover-pill"),
+
+  // Topbar / Lobby profile pill
+  profileBtn: $("profile-open-btn"),
+  profileChipPatch: $("chip-patch"),
+  profileChipName: $("chip-name"),
+  profileChipRank: $("chip-rank"),
+  muteBtn: $("mute-btn"),
+
+  // Lobby tabs & difficulty
+  tabBtns: document.querySelectorAll(".tab-btn"),
+  tabPanels: {
+    solo: $("panel-solo"),
+    voice: $("panel-voice"),
+    live: $("panel-live")
+  },
+  diffBtns: document.querySelectorAll(".diff-btn"),
+  diffDesc: $("diff-desc"),
+
+  // Solo controls
+  soloSeed: $("solo-seed"),
+  soloRandSeed: $("solo-rand-seed"),
+  soloStartBtn: $("solo-start-btn"),
+
+  // Voice Co-op controls (with Automated Random Role Rotation!)
+  voiceRosterInput: $("voice-roster"),
+  voiceMyNameSelect: $("voice-my-name"),
+  voiceSeed: $("voice-seed"),
+  voiceRandSeed: $("voice-rand-seed"),
+  voiceRoundNum: $("voice-round-num"),
+  voiceRolePreview: $("voice-role-preview"),
+  voiceStartBtn: $("voice-start-btn"),
+
+  // Supabase Live controls
+  sbUrl: $("sb-url"),
+  sbKey: $("sb-key"),
+  sbRoomCode: $("sb-room-code"),
+  sbConnectBtn: $("sb-connect-btn"),
+  sbDisconnectBtn: $("sb-disconnect-btn"),
+  sbCopyInviteBtn: $("sb-copy-invite-btn"),
+  sbStatus: $("sb-status"),
+  sbPlayersList: $("sb-players-list"),
+  sbStartBtn: $("sb-start-btn"),
+
+  // In-game Defuser/Solo HUD
+  hudRoleBadge: $("hud-role-badge"),
+  hudRevBadge: $("hud-rev-badge"),
+  hudTimer: $("hud-timer"),
+  hudStrikes: $("hud-strikes"),
+  hudSolved: $("hud-solved"),
+  hudVentWarn: $("hud-vent-warn"),
+  hudManualBtn: $("hud-manual-btn"),
+  hudAbortBtn: $("hud-abort-btn"),
+  faceDockBtns: document.querySelectorAll(".face-btn"),
+
+  // Expert HUD
+  expRoleBadge: $("exp-role-badge"),
+  expRevBadge: $("exp-rev-badge"),
+  expSquadInfo: $("exp-squad-info"),
+  expAbortBtn: $("exp-abort-btn"),
+
+  // Modals
+  profileModal: $("profile-modal"),
+  profileCloseBtn: $("profile-close-btn"),
+  profCallsignInput: $("prof-callsign-input"),
+  profSaveBtn: $("prof-save-btn"),
+  profRankTitle: $("prof-rank-title"),
+  profXpText: $("prof-xp-text"),
+  profXpBar: $("prof-xp-bar"),
+  profStatsGrid: $("prof-stats-grid"),
+  profPatchGrid: $("prof-patch-grid"),
+  profMedalsGrid: $("prof-medals-grid"),
+  profHistoryList: $("prof-history-list"),
+
+  debriefModal: $("debrief-modal"),
+  debriefBanner: $("debrief-banner"),
+  debriefReason: $("debrief-reason"),
+  debriefStats: $("debrief-stats"),
+  debriefRewards: $("debrief-rewards"),
+  debriefNextRoundBtn: $("debrief-next-round-btn"),
+  debriefLobbyBtn: $("debrief-lobby-btn"),
+
+  roleRevealOverlay: $("role-reveal-overlay"),
+  roleRevealTitle: $("role-reveal-title"),
+  roleRevealSub: $("role-reveal-sub"),
+  roleRevealSquad: $("role-reveal-squad")
+};
+
+// ===========================================================================
+// INITIALIZE 3D SCENE & BOOK MANUALS
+// ===========================================================================
+const soloBook = new BookManual($("solo-book-mount"), {
+  isDrawer: true,
+  onClose: () => toggleManualDrawer(false)
+});
+const expertBook = new BookManual($("expert-book-mount"), {
+  isDrawer: false
+});
+
+scene3d = new BombScene3D($("game-canvas"), viewportRoot, {
+  onHover: (label) => {
+    if (label && gameState.active) {
+      ui.hoverPill.textContent = label;
+      ui.hoverPill.classList.remove("hidden");
+    } else {
+      ui.hoverPill.classList.add("hidden");
+    }
+  },
+  onInteract: (userData) => handle3DInteract(userData),
+  onButtonDown: () => {
+    if (!gameState.active || gameState.bomb.modules.button.solved) return;
+    SFX.buttonDown();
+  },
+  onButtonUp: (heldMs) => handleButtonRelease(heldMs),
+  onSimonFlash: (col) => {
+    if (gameState.active && gameState.role !== "expert1" && gameState.role !== "expert2" && gameState.role !== "expert3") {
+      SFX.simonTone(SIMON_COLORS.indexOf(col));
+    }
+  }
+});
+
+// Load a live showcase bomb in the background lobby immediately
+function loadLobbyShowcase() {
+  const demoSeed = "MK8001";
+  const rb = generateRuleBook(demoSeed, "veteran");
+  const bomb = generateBombInstance(demoSeed, "veteran", rb);
+  scene3d.loadBomb(bomb, "lobby");
+}
+
+// ===========================================================================
+// TOAST & UI HELPERS
+// ===========================================================================
+let toastTimer = null;
+function showToast(msg, isError = false) {
+  ui.toast.textContent = msg;
+  ui.toast.classList.toggle("error", isError);
+  ui.toast.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ui.toast.classList.add("hidden"), 3200);
+}
+
+function formatClock(sec) {
+  const clamped = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function toggleManualDrawer(forceState = null) {
+  if (gameState.role !== "solo") return;
+  const open = forceState === null ? ui.manualDrawer.classList.contains("hidden") : forceState;
+  ui.manualDrawer.classList.toggle("hidden", !open);
+  SFX.pageFlip();
+}
+
+function showRoleRevealBanner(role, roundNumber, squadRoles, playerNames = null) {
+  const isDefuser = role === "defuser" || role === "solo";
+  ui.roleRevealTitle.textContent =
+    role === "solo" ? "SOLO OPERATOR" :
+    role === "defuser" ? "YOU ARE THE DEFUSER" :
+    `YOU ARE ${role.toUpperCase()}`;
+  ui.roleRevealTitle.className = `reveal-title ${isDefuser ? "defuser-col" : "expert-col"}`;
+  ui.roleRevealSub.textContent =
+    role === "solo"
+      ? `Round #${roundNumber} · Press [M] anytime for Field Binder`
+      : isDefuser
+        ? `Round #${roundNumber} · Inspect all 6 faces & describe hardware to your Experts!`
+        : `Round #${roundNumber} · You are BLIND to the bomb. Guide the Defuser using REV-${gameState.ruleBook.revision.slice(4)}!`;
+
+  if (squadRoles && Object.keys(squadRoles).length > 1) {
+    ui.roleRevealSquad.innerHTML = Object.entries(squadRoles).map(([id, r]) => {
+      const name = playerNames ? (playerNames[id] || id) : id;
+      return `<span class="squad-tag ${r === "defuser" ? "is-def" : "is-exp"}">${name}: ${r.toUpperCase()}</span>`;
+    }).join("");
+  } else {
+    ui.roleRevealSquad.innerHTML = "";
+  }
+
+  ui.roleRevealOverlay.classList.remove("hidden");
+  setTimeout(() => ui.roleRevealOverlay.classList.add("hidden"), 2600);
+}
+
+// ===========================================================================
+// VOICE CO-OP SQUAD ROSTER & AUTOMATED ROLE ROTATION UI
+// ===========================================================================
+function refreshVoicePreview() {
+  const rawNames = ui.voiceRosterInput.value.split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+  const unique = Array.from(new Set(rawNames)).slice(0, 4);
+
+  // Sync "Who Are You?" dropdown
+  const prevChoice = ui.voiceMyNameSelect.value || profile.callsign.toUpperCase();
+  ui.voiceMyNameSelect.innerHTML = unique.map(n => `<option value="${n}">${n}</option>`).join("");
+  if (unique.includes(prevChoice)) ui.voiceMyNameSelect.value = prevChoice;
+  else if (unique.length > 0) ui.voiceMyNameSelect.value = unique[0];
+
+  const baseSeed = (ui.voiceSeed.value || "SQUAD1").trim().toUpperCase();
+  const roundNum = Math.max(1, parseInt(ui.voiceRoundNum.value, 10) || 1);
+
+  if (unique.length < 2) {
+    ui.voiceRolePreview.innerHTML = `<span class="muted">Enter 2–4 comma-separated callsigns to enable automatic random role rotation.</span>`;
+    return;
+  }
+
+  const { roles, roundSeed } = computeVoiceCoopRoles(unique, baseSeed, roundNum);
+  const me = ui.voiceMyNameSelect.value;
+  const myRole = roles[me] || "expert1";
+  ui.voiceRolePreview.innerHTML = `
+    <div class="role-preview-row">
+      <span>Round #${roundNum} Seed: <strong>${roundSeed}</strong></span>
+      <span>Your Auto Role: <strong class="${myRole === "defuser" ? "defuser-col" : "expert-col"}">${myRole.toUpperCase()}</strong></span>
+    </div>
+    <div class="role-preview-chips">
+      ${Object.entries(roles).map(([n, r]) => `<span class="mini-chip ${r === "defuser" ? "def" : "exp"}">${n} → ${r.toUpperCase()}</span>`).join("")}
+    </div>
+  `;
+}
+
+// ===========================================================================
+// SUPABASE REALTIME LIVE MULTIPLAYER
+// ===========================================================================
+const sbRoom = new SupabaseRoom({
+  onPlayersChange: (players, isHost) => {
+    ui.sbPlayersList.innerHTML = players.map((p, idx) => `
+      <div class="sb-player-row">
+        <span class="sb-patch">${getPatchSvg(p.patchId)}</span>
+        <span class="sb-name">${p.callsign}${p.clientId === sbRoom.clientId ? " (YOU)" : ""}</span>
+        <span class="sb-badge">${idx === 0 ? "HOST" : "READY"}</span>
+      </div>
+    `).join("") || `<div class="muted">Waiting for squadmates...</div>`;
+
+    ui.sbStatus.textContent = `Room ${sbRoom.roomCode} · ${players.length}/4 Connected · ${isHost ? "You are HOST" : "Waiting for Host"}`;
+    ui.sbStartBtn.disabled = !isHost || players.length < 2;
+    ui.sbStartBtn.textContent = isHost
+      ? (players.length < 2 ? "Waiting for 2+ Players..." : "Deploy Round (Auto-Shuffle Roles)")
+      : "Waiting for Host to Deploy...";
+  },
+  onRoundStart: (payload) => {
+    const myRole = payload.roles[sbRoom.clientId] || "expert1";
+    startRound({
+      mode: "live",
+      role: myRole,
+      totalPlayers: payload.totalPlayers || Object.keys(payload.roles).length,
+      roundNumber: payload.roundNumber || 1,
+      baseSeed: payload.seed,
+      seed: payload.seed,
+      difficulty: payload.difficulty || "veteran",
+      squadRoles: payload.roles,
+      playerNames: payload.playerNames
+    });
+  },
+  onGameEvent: (payload) => {
+    if (!gameState.active) return;
+    if (payload.type === "GAME_OVER") {
+      endRound(payload.data.won, payload.data.reason, true);
+    } else if (payload.type === "STRIKE") {
+      if (gameState.role !== "defuser") {
+        SFX.strike();
+        showToast(`⚠ STRIKE ${payload.data.strikes}/${gameState.maxStrikes} — Check STRIKE OVERRIDE rules!`, true);
+      }
+    } else if (payload.type === "MODULE_SOLVED") {
+      if (gameState.role !== "defuser") {
+        SFX.moduleSolved();
+        showToast(`✓ Defuser solved ${payload.data.modId.toUpperCase()} (${payload.data.solvedCount}/5)`);
+      }
+    }
+  },
+  getSyncSnapshot: () => {
+    if (!gameState.active) return null;
+    return {
+      roundId: sbRoom.activeRoundId,
+      roundNumber: gameState.roundNumber,
+      seed: gameState.seed,
+      difficulty: gameState.difficulty,
+      roles: sbRoom.currentRoles,
+      totalPlayers: gameState.totalPlayers
+    };
+  },
+  onStateSync: (snap) => {
+    if (!snap || !snap.seed) return;
+    const myRole = snap.roles?.[sbRoom.clientId] || "expert1";
+    startRound({
+      mode: "live",
+      role: myRole,
+      totalPlayers: snap.totalPlayers || 2,
+      roundNumber: snap.roundNumber || 1,
+      baseSeed: snap.seed,
+      seed: snap.seed,
+      difficulty: snap.difficulty || "veteran",
+      squadRoles: snap.roles
+    });
+  },
+  onError: (msg) => showToast(msg, true)
+});
+
+// ===========================================================================
+// ROUND LIFECYCLE (START, TICK, INTERACTIONS, END, NEXT ROUND ROTATION)
+// ===========================================================================
+function startRound({ mode, role, totalPlayers, roundNumber, baseSeed, seed, difficulty, squadRoles = null, playerNames = null }) {
+  clearInterval(tickInterval);
+  const diffCfg = DIFFICULTIES[difficulty] || DIFFICULTIES.veteran;
+  const ruleBook = generateRuleBook(seed, difficulty);
+  const bomb = generateBombInstance(seed, difficulty, ruleBook);
+
+  gameState = {
+    active: true,
+    mode,
+    role,
+    totalPlayers,
+    roundNumber,
+    baseSeed: baseSeed || seed,
+    seed,
+    difficulty,
+    ruleBook,
+    bomb,
+    timeLeft: diffCfg.timeSec,
+    strikes: 0,
+    maxStrikes: diffCfg.maxStrikes,
+    lastTickSec: Math.ceil(diffCfg.timeSec),
+    ventEnabled: diffCfg.hasThermalVent,
+    ventCooldown: diffCfg.hasThermalVent ? 24 : 9999,
+    ventActive: false,
+    ventTimer: 0,
+    ventPrompt: "VENT",
+    blackoutTimer: diffCfg.blackouts ? (diffCfg.blackoutEverySec || 40) : 9999,
+    blackoutRemaining: 0,
+    voiceRoster: gameState.voiceRoster,
+    voiceMyName: gameState.voiceMyName
+  };
+
+  // Hide modals & lobby
+  ui.lobbyOverlay.classList.add("hidden");
+  ui.debriefModal.classList.add("hidden");
+  ui.profileModal.classList.add("hidden");
+  ui.manualDrawer.classList.add("hidden");
+  ui.blackoutOverlay.classList.add("hidden");
+  ui.hudVentWarn.classList.add("hidden");
+
+  const isExpert = role.startsWith("expert");
+  if (isExpert) {
+    // Blind Expert View — 2-Page Open Book Manual ONLY
+    ui.hudLayer.classList.add("hidden");
+    ui.expertLayer.classList.remove("hidden");
+    expertBook.setData(ruleBook, role, totalPlayers);
+    ui.expRoleBadge.textContent = `${role.toUpperCase()} · ROUND #${roundNumber}`;
+    ui.expRevBadge.textContent = `${ruleBook.revision} · ${difficulty.toUpperCase()}`;
+    ui.expSquadInfo.textContent = `SEED: ${seed} · ${totalPlayers}P SQUAD`;
+    scene3d.mode = "lobby"; // idle background behind book
+  } else {
+    // Defuser or Solo Practice View — Live 3D PBR Bomb
+    ui.expertLayer.classList.add("hidden");
+    ui.hudLayer.classList.remove("hidden");
+    ui.hudManualBtn.classList.toggle("hidden", role !== "solo");
+    if (role === "solo") {
+      soloBook.setData(ruleBook, "solo", 1);
+    }
+
+    scene3d.loadBomb(bomb, "play");
+    ui.hudRoleBadge.textContent = role === "solo" ? `SOLO · R#${roundNumber}` : `DEFUSER · R#${roundNumber}`;
+    ui.hudRevBadge.textContent = `${ruleBook.revision} · ${difficulty.toUpperCase()}`;
+    updateDefuserHud();
+
+    // Start authoritative 100ms timer loop on Defuser / Solo
+    let lastTs = performance.now();
+    tickInterval = setInterval(() => {
+      if (!gameState.active) return;
+      const now = performance.now();
+      const dt = Math.min(0.25, (now - lastTs) / 1000);
+      lastTs = now;
+      stepSimulation(dt);
+    }, 100);
+  }
+
+  showRoleRevealBanner(role, roundNumber, squadRoles, playerNames);
+}
+
+function stepSimulation(dt) {
+  const diffCfg = DIFFICULTIES[gameState.difficulty] || DIFFICULTIES.veteran;
+  const rateIdx = Math.min(diffCfg.strikeRate.length - 1, gameState.strikes);
+  const clockSpeed = diffCfg.strikeRate[rateIdx] || 1.0;
+
+  gameState.timeLeft -= dt * clockSpeed;
+  const secCeil = Math.ceil(gameState.timeLeft);
+  const urgent = gameState.timeLeft <= 30;
+
+  if (secCeil !== gameState.lastTickSec && secCeil >= 0) {
+    gameState.lastTickSec = secCeil;
+    SFX.tick(urgent);
+  }
+
+  if (gameState.timeLeft <= 0) {
+    gameState.timeLeft = 0;
+    updateDefuserHud();
+    endRound(false, "Countdown reached 00:00.");
+    return;
+  }
+
+  // Back-Face Needy Thermal Vent cycle (Veteran / Nightmare)
+  if (gameState.ventEnabled) {
+    if (!gameState.ventActive) {
+      gameState.ventCooldown -= dt;
+      if (gameState.ventCooldown <= 0) {
+        gameState.ventActive = true;
+        gameState.ventTimer = diffCfg.ventIntervalSec || 34;
+        gameState.ventPrompt = Math.random() < 0.72 ? "VENT" : "DETONATE";
+        SFX.ventAlarm();
+        ui.hudVentWarn.classList.remove("hidden");
+        showToast("⚠ THERMAL VENT ACTIVE ON BACK FACE (Face 6)!", true);
+      }
+    } else {
+      gameState.ventTimer -= dt;
+      const promptStr = gameState.ventPrompt === "VENT" ? "VENT GAS?" : "DETONATE?";
+      scene3d.updateVentDisplay(true, promptStr, gameState.ventTimer);
+      ui.hudVentWarn.textContent = `⚠ BACK VENT: ${Math.ceil(gameState.ventTimer)}s`;
+      if (gameState.ventTimer <= 0) {
+        gameState.ventActive = false;
+        gameState.ventCooldown = 20;
+        ui.hudVentWarn.classList.add("hidden");
+        scene3d.updateVentDisplay(false, "STANDBY", 0);
+        registerStrike("Thermal Overpressure Vent timed out!");
+      }
+    }
+  }
+
+  // Nightmare Workbench Power Blackout (with cursor flashlight)
+  if (diffCfg.blackouts) {
+    if (gameState.blackoutRemaining > 0) {
+      gameState.blackoutRemaining -= dt;
+      if (gameState.blackoutRemaining <= 0) {
+        scene3d.setBlackout(false);
+        ui.blackoutOverlay.classList.add("hidden");
+        SFX.powerUp();
+        gameState.blackoutTimer = diffCfg.blackoutEverySec || 42;
+      }
+    } else {
+      gameState.blackoutTimer -= dt;
+      if (gameState.blackoutTimer <= 0) {
+        gameState.blackoutRemaining = diffCfg.blackoutDurationSec || 3.8;
+        scene3d.setBlackout(true);
+        ui.blackoutOverlay.classList.remove("hidden");
+        SFX.powerDown();
+      }
+    }
+  }
+
+  updateDefuserHud();
+}
+
+function updateDefuserHud() {
+  const formatted = formatClock(gameState.timeLeft);
+  const urgent = gameState.timeLeft <= 30;
+  ui.hudTimer.textContent = formatted;
+  ui.hudTimer.classList.toggle("urgent", urgent);
+  ui.hudStrikes.textContent = `✕ ${gameState.strikes}/${gameState.maxStrikes}`;
+  ui.hudStrikes.classList.toggle("danger", gameState.strikes > 0);
+
+  const mods = gameState.bomb.modules;
+  const solvedCount = Object.values(mods).filter(m => m.solved).length;
+  ui.hudSolved.textContent = `MODULES ${solvedCount}/5`;
+
+  scene3d.updateTimerDisplay(formatted, gameState.strikes, gameState.maxStrikes, urgent);
+}
+
+function registerStrike(reason) {
+  if (!gameState.active) return;
+  gameState.strikes += 1;
+  SFX.strike();
+  scene3d.triggerStrikeFX();
+  showToast(`✕ STRIKE (${gameState.strikes}/${gameState.maxStrikes}): ${reason}`, true);
+
+  if (gameState.mode === "live" && gameState.role === "defuser") {
+    sbRoom.broadcastGameEvent("STRIKE", { strikes: gameState.strikes, reason });
+  }
+
+  updateDefuserHud();
+  if (gameState.strikes >= gameState.maxStrikes) {
+    endRound(false, `Maximum strikes reached (${reason})`);
+  }
+}
+
+function markSolved(modId) {
+  const mod = gameState.bomb.modules[modId];
+  if (!mod || mod.solved) return;
+  mod.solved = true;
+  SFX.moduleSolved();
+  scene3d.markModuleSolved(modId);
+
+  const solvedCount = Object.values(gameState.bomb.modules).filter(m => m.solved).length;
+  showToast(`✓ ${modId.toUpperCase()} DEFUSED (${solvedCount}/5)`);
+
+  if (gameState.mode === "live" && gameState.role === "defuser") {
+    sbRoom.broadcastGameEvent("MODULE_SOLVED", { modId, solvedCount });
+  }
+
+  updateDefuserHud();
+  if (solvedCount >= 5) {
+    endRound(true, "All 5 ordnance modules neutralized!");
+  }
+}
+
+function handle3DInteract(ud) {
+  if (!gameState.active || !gameState.bomb) return;
+  const { bomb, ruleBook, strikes } = gameState;
+
+  if (ud.action === "wire_cut") {
+    const mod = bomb.modules.wires;
+    if (mod.solved || mod.cut[ud.wireIndex]) return;
+    mod.cut[ud.wireIndex] = true;
+    SFX.wireSnip();
+    scene3d.animateWireCut(ud.wireIndex);
+
+    const expectedIdx = solveWiresIndex(bomb, ruleBook, strikes);
+    if (ud.wireIndex === expectedIdx) {
+      markSolved("wires");
+    } else {
+      registerStrike(`Wrong wire cut (#${ud.wireIndex + 1}).`);
+    }
+  } else if (ud.action === "keypad_press") {
+    const mod = bomb.modules.keypad;
+    if (mod.solved || mod.pressedIds.includes(ud.glyphId)) return;
+    const expectedOrder = solveKeypadOrder(bomb, ruleBook, strikes);
+    const nextExpected = expectedOrder[mod.pressedIds.length];
+
+    if (ud.glyphId === nextExpected) {
+      mod.pressedIds.push(ud.glyphId);
+      SFX.keypadPress(mod.pressedIds.length - 1);
+      scene3d.updateKeypadState(mod.pressedIds);
+      if (mod.pressedIds.length >= 4) {
+        markSolved("keypad");
+      }
+    } else {
+      mod.pressedIds = [];
+      scene3d.updateKeypadState([]);
+      registerStrike("Wrong keypad symbol sequence.");
+    }
+  } else if (ud.action === "simon_press") {
+    const mod = bomb.modules.simon;
+    if (mod.solved) return;
+    SFX.simonTone(SIMON_COLORS.indexOf(ud.color));
+    scene3d.flashSimonLens(ud.color, 0.28);
+
+    const flashCol = mod.sequence[mod.inputIndex];
+    const expectedCol = solveSimonExpectedColor(flashCol, bomb, ruleBook, strikes);
+
+    if (ud.color === expectedCol) {
+      mod.inputIndex += 1;
+      if (mod.inputIndex >= mod.stage) {
+        scene3d.updateSimonProgress(mod.stage);
+        if (mod.stage >= mod.sequence.length) {
+          markSolved("simon");
+        } else {
+          mod.stage += 1;
+          mod.inputIndex = 0;
+          scene3d.simonFlashState.idx = 0;
+          scene3d.simonFlashState.pauseTimer = 0.8;
+        }
+      }
+    } else {
+      mod.inputIndex = 0;
+      scene3d.simonFlashState.idx = 0;
+      scene3d.simonFlashState.pauseTimer = 0.9;
+      registerStrike(`Simon input mismatch (${ud.color.toUpperCase()}).`);
+    }
+  } else if (ud.action === "radio_down" || ud.action === "radio_up") {
+    const mod = bomb.modules.radio;
+    if (mod.solved) return;
+    const delta = ud.action === "radio_up" ? 1 : -1;
+    mod.currentFreqIdx = Math.max(0, Math.min(RADIO_FREQS.length - 1, mod.currentFreqIdx + delta));
+    SFX.dialTick();
+    scene3d.updateRadioDisplay(mod.word, mod.morse, mod.currentFreqIdx, false);
+  } else if (ud.action === "radio_tx") {
+    const mod = bomb.modules.radio;
+    if (mod.solved) return;
+    SFX.radioTransmit();
+    const expectedIdx = solveRadioFreqIndex(bomb, ruleBook);
+    if (mod.currentFreqIdx === expectedIdx) {
+      scene3d.updateRadioDisplay(mod.word, mod.morse, mod.currentFreqIdx, true);
+      markSolved("radio");
+    } else {
+      registerStrike(`Wrong frequency (${RADIO_FREQS[mod.currentFreqIdx].toFixed(3)} MHz).`);
+    }
+  } else if (ud.action === "vent_yes" || ud.action === "vent_no") {
+    if (!gameState.ventActive) {
+      SFX.click();
+      return;
+    }
+    const chosen = ud.action === "vent_yes" ? "YES" : "NO";
+    const expected = solveVentAnswer(gameState.ventPrompt, bomb, ruleBook);
+    gameState.ventActive = false;
+    gameState.ventCooldown = 26;
+    ui.hudVentWarn.classList.add("hidden");
+    scene3d.updateVentDisplay(false, "STANDBY", 0);
+
+    if (chosen === expected) {
+      SFX.ventSteam();
+      scene3d.triggerVentSteamFX();
+      showToast("✓ Thermal Vent stabilized!");
+    } else {
+      registerStrike(`Thermal Vent rejected "${chosen}" (check Lit Indicator override!).`);
+    }
+  }
+}
+
+function handleButtonRelease(heldMs) {
+  if (!gameState.active || !gameState.bomb) return;
+  const mod = gameState.bomb.modules.button;
+  if (mod.solved) return;
+  SFX.buttonUp();
+
+  const { action, releaseDigit } = solveButtonAction(gameState.bomb, gameState.ruleBook, gameState.strikes);
+  const wasTap = heldMs < 350;
+
+  if (action === "tap") {
+    if (wasTap) {
+      markSolved("button");
+    } else {
+      registerStrike("Button required an immediate TAP, not a hold.");
+    }
+  } else {
+    if (wasTap) {
+      registerStrike("Button required HOLD & release on strip digit.");
+    } else {
+      const clockStr = formatClock(gameState.timeLeft);
+      if (clockStr.includes(String(releaseDigit))) {
+        markSolved("button");
+      } else {
+        registerStrike(`Released at ${clockStr}; needed digit "${releaseDigit}".`);
+      }
+    }
+  }
+}
+
+function endRound(won, reason, fromRemote = false) {
+  if (!gameState.active) return;
+  gameState.active = false;
+  clearInterval(tickInterval);
+  ui.blackoutOverlay.classList.add("hidden");
+  ui.hudVentWarn.classList.add("hidden");
+  ui.manualDrawer.classList.add("hidden");
+  scene3d.setBlackout(false);
+
+  if (gameState.mode === "live" && !fromRemote) {
+    sbRoom.broadcastGameEvent("GAME_OVER", { won, reason });
+  }
+
+  if (won) {
+    SFX.defused();
+    if (!gameState.role.startsWith("expert")) scene3d.triggerDefused();
+  } else {
+    SFX.explode();
+    if (!gameState.role.startsWith("expert")) scene3d.triggerExplosion();
+  }
+
+  // Record persistent operator profile XP, Rank & Medals
+  const res = recordMissionResult(profile, {
+    won,
+    difficulty: gameState.difficulty,
+    timeLeft: gameState.timeLeft,
+    strikes: gameState.strikes,
+    mode: gameState.mode,
+    role: gameState.role,
+    seed: gameState.seed,
+    revision: gameState.ruleBook.revision
+  });
+  refreshProfileChip();
+
+  // Populate Mission Debrief Modal
+  ui.debriefBanner.textContent = won ? "BOMB DEFUSED" : "DETONATION";
+  ui.debriefBanner.className = `debrief-banner ${won ? "win" : "loss"}`;
+  ui.debriefReason.textContent = reason;
+  ui.debriefStats.innerHTML = `
+    <div><span>Round</span><strong>#${gameState.roundNumber}</strong></div>
+    <div><span>Role</span><strong>${gameState.role.toUpperCase()}</strong></div>
+    <div><span>Revision</span><strong>${gameState.ruleBook.revision}</strong></div>
+    <div><span>Time Left</span><strong>${formatClock(gameState.timeLeft)}</strong></div>
+    <div><span>Strikes</span><strong>${gameState.strikes}/${gameState.maxStrikes}</strong></div>
+    <div><span>XP Earned</span><strong>+${res.xpGain} XP</strong></div>
+  `;
+  ui.debriefRewards.innerHTML = [
+    res.rankedUp ? `<div class="reward-pill gold">★ PROMOTED TO ${res.newRank.toUpperCase()}</div>` : "",
+    ...res.newMedals.map(m => `<div class="reward-pill emerald">🏅 MEDAL UNLOCKED: ${m.name}</div>`)
+  ].join("");
+
+  // Next Round button behavior: rotates roles automatically!
+  if (gameState.mode === "live") {
+    ui.debriefNextRoundBtn.textContent = sbRoom.isHost
+      ? "Next Round (Auto-Rotate Roles)"
+      : "Waiting for Host Next Round...";
+    ui.debriefNextRoundBtn.disabled = !sbRoom.isHost;
+  } else if (gameState.mode === "voice") {
+    ui.debriefNextRoundBtn.textContent = `Next Round #${gameState.roundNumber + 1} (Rotate Roles)`;
+    ui.debriefNextRoundBtn.disabled = false;
+  } else {
+    ui.debriefNextRoundBtn.textContent = "Next Solo Mission (New Rules)";
+    ui.debriefNextRoundBtn.disabled = false;
+  }
+
+  setTimeout(() => ui.debriefModal.classList.remove("hidden"), won ? 650 : 950);
+}
+
+// ===========================================================================
+// PROFILE MODAL & CHIP RENDERING
+// ===========================================================================
+function refreshProfileChip() {
+  const rank = getRankInfo(profile.xp);
+  ui.profileChipPatch.innerHTML = getPatchSvg(profile.patchId);
+  ui.profileChipName.textContent = profile.callsign;
+  ui.profileChipRank.textContent = `${rank.current.name} · ${profile.xp} XP`;
+}
+
+function openProfileModal() {
+  const rank = getRankInfo(profile.xp);
+  ui.profCallsignInput.value = profile.callsign;
+  ui.profRankTitle.textContent = `${rank.current.insignia} · ${rank.current.name}`;
+  ui.profXpText.textContent = rank.next
+    ? `${profile.xp} / ${rank.next.minXp} XP to ${rank.next.name}`
+    : `${profile.xp} XP (MAX RANK)`;
+  ui.profXpBar.style.width = `${rank.pct}%`;
+
+  const total = profile.wins + profile.losses;
+  const winRate = total ? Math.round((profile.wins / total) * 100) : 0;
+  ui.profStatsGrid.innerHTML = `
+    <div><span>Defusals</span><strong>${profile.wins}</strong></div>
+    <div><span>Detonations</span><strong>${profile.losses}</strong></div>
+    <div><span>Win Rate</span><strong>${winRate}%</strong></div>
+    <div><span>Flawless</span><strong>${profile.flawlessWins}</strong></div>
+  `;
+
+  ui.profPatchGrid.innerHTML = PATCHES.map(p => `
+    <button type="button" class="patch-opt ${p.id === profile.patchId ? "selected" : ""}" data-patch="${p.id}" title="${p.name}">
+      ${p.svg}
+    </button>
+  `).join("");
+  ui.profPatchGrid.querySelectorAll(".patch-opt").forEach(btn => {
+    btn.addEventListener("click", () => {
+      profile.patchId = btn.dataset.patch;
+      saveProfile(profile);
+      refreshProfileChip();
+      openProfileModal();
+      SFX.click();
+    });
+  });
+
+  ui.profMedalsGrid.innerHTML = MEDALS.map(m => {
+    const unlocked = profile.medals.includes(m.id);
+    return `<div class="medal-card ${unlocked ? "unlocked" : "locked"}">
+      <strong>${unlocked ? "🏅" : "🔒"} ${m.name}</strong>
+      <small>${m.desc}</small>
+    </div>`;
+  }).join("");
+
+  ui.profHistoryList.innerHTML = profile.history.length
+    ? profile.history.map(h => `
+      <div class="hist-row ${h.won ? "win" : "loss"}">
+        <span>${h.won ? "✓ DEFUSED" : "✕ BOOM"}</span>
+        <span>${h.difficulty.toUpperCase()} · ${h.role.toUpperCase()}</span>
+        <span>${h.revision} (${formatClock(h.timeLeft)})</span>
+      </div>
+    `).join("")
+    : `<div class="muted">No missions logged yet.</div>`;
+
+  ui.profileModal.classList.remove("hidden");
+}
+
+// ===========================================================================
+// EVENT WIRING
+// ===========================================================================
+ui.tabBtns.forEach(btn => {
+  btn.addEventListener("click", () => {
+    activeTab = btn.dataset.tab;
+    ui.tabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === activeTab));
+    Object.entries(ui.tabPanels).forEach(([k, el]) => el.classList.toggle("hidden", k !== activeTab));
+    SFX.click();
+  });
+});
+
+ui.diffBtns.forEach(btn => {
+  btn.addEventListener("click", () => {
+    selectedDiff = btn.dataset.diff;
+    ui.diffBtns.forEach(b => b.classList.toggle("active", b.dataset.diff === selectedDiff));
+    ui.diffDesc.textContent = DIFFICULTIES[selectedDiff].desc;
+    SFX.click();
+  });
+});
+
+ui.soloRandSeed.addEventListener("click", () => {
+  ui.soloSeed.value = randomSeedCode(6);
+  SFX.click();
+});
+
+ui.soloStartBtn.addEventListener("click", () => {
+  const seed = (ui.soloSeed.value || randomSeedCode(6)).trim().toUpperCase();
+  ui.soloSeed.value = seed;
+  startRound({
+    mode: "solo",
+    role: "solo",
+    totalPlayers: 1,
+    roundNumber: 1,
+    baseSeed: seed,
+    seed,
+    difficulty: selectedDiff
+  });
+});
+
+ui.voiceRandSeed.addEventListener("click", () => {
+  ui.voiceSeed.value = randomSeedCode(6);
+  refreshVoicePreview();
+  SFX.click();
+});
+ui.voiceRosterInput.addEventListener("input", refreshVoicePreview);
+ui.voiceSeed.addEventListener("input", refreshVoicePreview);
+ui.voiceRoundNum.addEventListener("input", refreshVoicePreview);
+ui.voiceMyNameSelect.addEventListener("change", refreshVoicePreview);
+
+ui.voiceStartBtn.addEventListener("click", () => {
+  const roster = ui.voiceRosterInput.value.split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+  const unique = Array.from(new Set(roster)).slice(0, 4);
+  if (unique.length < 2) {
+    showToast("Enter at least 2 callsigns in Squad Roster (e.g. ALPHA, BRAVO).", true);
+    return;
+  }
+  const baseSeed = (ui.voiceSeed.value || randomSeedCode(6)).trim().toUpperCase();
+  ui.voiceSeed.value = baseSeed;
+  const roundNum = Math.max(1, parseInt(ui.voiceRoundNum.value, 10) || 1);
+  const me = ui.voiceMyNameSelect.value || unique[0];
+
+  gameState.voiceRoster = unique;
+  gameState.voiceMyName = me;
+
+  const { roles, roundSeed } = computeVoiceCoopRoles(unique, baseSeed, roundNum);
+  startRound({
+    mode: "voice",
+    role: roles[me] || "expert1",
+    totalPlayers: unique.length,
+    roundNumber: roundNum,
+    baseSeed,
+    seed: roundSeed,
+    difficulty: selectedDiff,
+    squadRoles: roles
+  });
+});
+
+// Supabase Live Controls
+ui.sbConnectBtn.addEventListener("click", async () => {
+  const url = ui.sbUrl.value.trim();
+  const key = ui.sbKey.value.trim();
+  const roomCode = ui.sbRoomCode.value.trim().toUpperCase() || randomSeedCode(5);
+  ui.sbRoomCode.value = roomCode;
+  ui.sbStatus.textContent = "Connecting to Supabase Realtime...";
+  try {
+    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify({ url, anonKey: key }));
+  } catch { /* ignore */ }
+
+  try {
+    await sbRoom.connect({
+      url,
+      anonKey: key,
+      roomCode,
+      callsign: profile.callsign,
+      patchId: profile.patchId
+    });
+    ui.sbConnectBtn.classList.add("hidden");
+    ui.sbDisconnectBtn.classList.remove("hidden");
+    ui.sbCopyInviteBtn.classList.remove("hidden");
+    showToast(`Joined Room ${sbRoom.roomCode}!`);
+  } catch (err) {
+    ui.sbStatus.textContent = "Disconnected";
+    showToast(err.message || "Failed to connect to Supabase.", true);
+  }
+});
+
+ui.sbDisconnectBtn.addEventListener("click", async () => {
+  await sbRoom.disconnect();
+  ui.sbConnectBtn.classList.remove("hidden");
+  ui.sbDisconnectBtn.classList.add("hidden");
+  ui.sbCopyInviteBtn.classList.add("hidden");
+  ui.sbPlayersList.innerHTML = `<div class="muted">Not connected to a room.</div>`;
+  ui.sbStatus.textContent = "Disconnected";
+  ui.sbStartBtn.disabled = true;
+  SFX.click();
+});
+
+ui.sbCopyInviteBtn.addEventListener("click", () => {
+  const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(sbRoom.roomCode)}`;
+  navigator.clipboard?.writeText(inviteUrl).then(
+    () => showToast(`Invite link copied for Room ${sbRoom.roomCode}!`),
+    () => showToast(`Room Code: ${sbRoom.roomCode}`)
+  );
+});
+
+ui.sbStartBtn.addEventListener("click", () => {
+  sbRoom.hostStartRound(selectedDiff);
+});
+
+// In-Game Controls
+ui.hudManualBtn.addEventListener("click", () => toggleManualDrawer());
+ui.hudAbortBtn.addEventListener("click", returnToLobby);
+ui.expAbortBtn.addEventListener("click", returnToLobby);
+
+ui.faceDockBtns.forEach(btn => {
+  btn.addEventListener("click", () => {
+    scene3d.snapCamera(btn.dataset.face);
+    ui.faceDockBtns.forEach(b => b.classList.toggle("active", b === btn));
+    SFX.click();
+  });
+});
+
+// Profile & Audio Controls
+ui.profileBtn.addEventListener("click", () => {
+  SFX.click();
+  openProfileModal();
+});
+ui.profileCloseBtn.addEventListener("click", () => ui.profileModal.classList.add("hidden"));
+ui.profSaveBtn.addEventListener("click", () => {
+  const clean = ui.profCallsignInput.value.trim().toUpperCase().slice(0, 14);
+  if (clean) {
+    profile.callsign = clean;
+    saveProfile(profile);
+    refreshProfileChip();
+    showToast(`Callsign updated to ${clean}`);
+  }
+  ui.profileModal.classList.add("hidden");
+});
+
+ui.muteBtn.addEventListener("click", () => {
+  SFX.setMuted(!SFX.muted);
+  ui.muteBtn.textContent = SFX.muted ? "🔇" : "🔊";
+});
+
+// Debrief Modal Buttons (with Automatic Role Rotation for Next Round!)
+ui.debriefLobbyBtn.addEventListener("click", returnToLobby);
+ui.debriefNextRoundBtn.addEventListener("click", () => {
+  ui.debriefModal.classList.add("hidden");
+  if (gameState.mode === "live") {
+    sbRoom.hostStartRound(gameState.difficulty);
+  } else if (gameState.mode === "voice") {
+    const nextRound = gameState.roundNumber + 1;
+    ui.voiceRoundNum.value = String(nextRound);
+    refreshVoicePreview();
+    const { roles, roundSeed } = computeVoiceCoopRoles(gameState.voiceRoster, gameState.baseSeed, nextRound);
+    startRound({
+      mode: "voice",
+      role: roles[gameState.voiceMyName] || "expert1",
+      totalPlayers: gameState.voiceRoster.length,
+      roundNumber: nextRound,
+      baseSeed: gameState.baseSeed,
+      seed: roundSeed,
+      difficulty: gameState.difficulty,
+      squadRoles: roles
+    });
+  } else {
+    const nextSeed = randomSeedCode(6);
+    ui.soloSeed.value = nextSeed;
+    startRound({
+      mode: "solo",
+      role: "solo",
+      totalPlayers: 1,
+      roundNumber: gameState.roundNumber + 1,
+      baseSeed: nextSeed,
+      seed: nextSeed,
+      difficulty: gameState.difficulty
+    });
+  }
+});
+
+function returnToLobby() {
+  gameState.active = false;
+  clearInterval(tickInterval);
+  ui.hudLayer.classList.add("hidden");
+  ui.expertLayer.classList.add("hidden");
+  ui.manualDrawer.classList.add("hidden");
+  ui.debriefModal.classList.add("hidden");
+  ui.blackoutOverlay.classList.add("hidden");
+  ui.lobbyOverlay.classList.remove("hidden");
+  scene3d.setBlackout(false);
+  loadLobbyShowcase();
+  SFX.click();
+}
+
+// Nightmare Blackout Cursor Flashlight Tracking (Auto-rotation aware!)
+window.addEventListener("pointermove", (e) => {
+  if (ui.blackoutOverlay.classList.contains("hidden")) return;
+  const lp = getLogicalPointer(e.clientX, e.clientY, viewportRoot);
+  ui.blackoutOverlay.style.setProperty("--fx", `${lp.x}px`);
+  ui.blackoutOverlay.style.setProperty("--fy", `${lp.y}px`);
+}, { passive: true });
+
+// Keyboard Hotkeys (1-6 Face Dock, M Manual Drawer, Left/Right Book Page Turn)
+window.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
+
+  if (gameState.active) {
+    if (gameState.role === "solo" && e.key.toLowerCase() === "m") {
+      toggleManualDrawer();
+      return;
+    }
+    const bookVisible = gameState.role.startsWith("expert") || !ui.manualDrawer.classList.contains("hidden");
+    if (bookVisible) {
+      const targetBook = gameState.role.startsWith("expert") ? expertBook : soloBook;
+      if (e.key === "ArrowRight") targetBook.goTo(targetBook.currentSpread + 1);
+      if (e.key === "ArrowLeft") targetBook.goTo(targetBook.currentSpread - 1);
+    }
+    if (!gameState.role.startsWith("expert")) {
+      const faceMap = { "1": "front", "2": "top", "3": "left", "4": "right", "5": "close", "6": "back" };
+      if (faceMap[e.key]) {
+        scene3d.snapCamera(faceMap[e.key]);
+        ui.faceDockBtns.forEach(b => b.classList.toggle("active", b.dataset.face === faceMap[e.key]));
+        SFX.click();
+      }
+    }
+  }
+});
+
+// ===========================================================================
+// BOOTSTRAP INITIAL STATE
+// ===========================================================================
+function init() {
+  applyAutoLandscape();
+  refreshProfileChip();
+  ui.soloSeed.value = randomSeedCode(6);
+  ui.voiceSeed.value = randomSeedCode(6);
+  ui.voiceRosterInput.value = `${profile.callsign}, VIPER, GHOST`;
+  ui.diffDesc.textContent = DIFFICULTIES[selectedDiff].desc;
+  refreshVoicePreview();
+
+  // Hydrate Supabase config (config.js takes priority, fallback to localStorage)
+  let savedSb = { url: "", anonKey: "" };
+  try {
+    savedSb = JSON.parse(localStorage.getItem(CONFIG_STORAGE_KEY) || "{}");
+  } catch { /* ignore */ }
+  ui.sbUrl.value = SUPABASE_CONFIG.url || savedSb.url || "";
+  ui.sbKey.value = SUPABASE_CONFIG.anonKey || savedSb.anonKey || "";
+
+  // Handle ?room=CODE invite URL
+  const params = new URLSearchParams(window.location.search);
+  const inviteRoom = params.get("room");
+  if (inviteRoom) {
+    ui.sbRoomCode.value = inviteRoom.toUpperCase();
+    document.querySelector('.tab-btn[data-tab="live"]')?.click();
+    showToast(`Room invite detected: ${inviteRoom.toUpperCase()}`);
+  } else {
+    ui.sbRoomCode.value = randomSeedCode(5);
+  }
+
+  loadLobbyShowcase();
+}
+
+init();

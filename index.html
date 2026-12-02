@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0e13" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Deadman's Circuit — Hardcore 3D Bomb Defusal</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="viewport-root">
+    <!-- Live 3D PBR Workbench Canvas -->
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Nightmare Power Blackout Flashlight Overlay -->
+    <div id="blackout-overlay" class="hidden"></div>
+
+    <!-- Hover Target Pill -->
+    <div id="hover-pill" class="hidden"></div>
+
+    <!-- ===================================================================
+         LOBBY OVERLAY
+         =================================================================== -->
+    <div id="lobby-overlay">
+      <div class="lobby-topbar">
+        <div class="brand-block">
+          <h1>Deadman's Circuit</h1>
+          <span class="brand-tag">MK-VIII // DYNAMIC EOD</span>
+        </div>
+        <div class="topbar-right">
+          <button type="button" id="pwa-install-btn" class="icon-btn install-cta hidden">⬇ Install App</button>
+          <button type="button" id="profile-open-btn" class="profile-chip">
+            <span id="chip-patch" class="chip-patch"></span>
+            <span class="chip-info">
+              <strong id="chip-name">OP-100</strong>
+              <small id="chip-rank">Recruit · 0 XP</small>
+            </span>
+          </button>
+          <button type="button" id="mute-btn" class="icon-btn" title="Toggle Audio">🔊</button>
+        </div>
+      </div>
+
+      <div class="lobby-grid">
+        <!-- Left Column: Mode Tabs -->
+        <div class="glass-card">
+          <div class="tab-row">
+            <button type="button" class="tab-btn active" data-tab="solo">SOLO PRACTICE</button>
+            <button type="button" class="tab-btn" data-tab="voice">VOICE CO-OP (2–4P)</button>
+            <button type="button" class="tab-btn" data-tab="live">SUPABASE LIVE</button>
+          </div>
+
+          <!-- TAB 1: SOLO -->
+          <div id="panel-solo" class="field-group">
+            <p class="muted" style="margin:0;">Practice all 6 PBR modules solo with the slide-over 2-page EOD Field Binder (<strong>M</strong> key).</p>
+            <label for="solo-seed">Round Bomb Seed</label>
+            <div class="inline-row">
+              <input type="text" id="solo-seed" maxlength="10" placeholder="6-CHAR SEED" />
+              <button type="button" id="solo-rand-seed" class="btn small">🎲 Roll</button>
+            </div>
+            <button type="button" id="solo-start-btn" class="btn primary" style="margin-top:6px;">DEPLOY SOLO MISSION</button>
+          </div>
+
+          <!-- TAB 2: VOICE CO-OP (Zero-Backend Auto Role Rotation) -->
+          <div id="panel-voice" class="field-group hidden">
+            <label for="voice-roster">Squad Roster (2–4 Callsigns, comma-separated — same on all devices)</label>
+            <input type="text" id="voice-roster" placeholder="ALPHA, BRAVO, CHARLIE" />
+
+            <div class="inline-row">
+              <div class="field-group" style="flex:1.2;">
+                <label for="voice-my-name">Who Are You?</label>
+                <select id="voice-my-name"></select>
+              </div>
+              <div class="field-group" style="flex:1;">
+                <label for="voice-seed">Base Seed</label>
+                <div class="inline-row">
+                  <input type="text" id="voice-seed" maxlength="10" />
+                  <button type="button" id="voice-rand-seed" class="btn small">🎲</button>
+                </div>
+              </div>
+              <div class="field-group" style="width:70px;">
+                <label for="voice-round-num">Round #</label>
+                <input type="number" id="voice-round-num" min="1" max="99" value="1" />
+              </div>
+            </div>
+
+            <div id="voice-role-preview" class="role-preview-box"></div>
+            <button type="button" id="voice-start-btn" class="btn primary">DEPLOY VOICE CO-OP ROUND</button>
+          </div>
+
+          <!-- TAB 3: SUPABASE LIVE (Realtime Broadcast + Presence) -->
+          <div id="panel-live" class="field-group hidden">
+            <div class="inline-row">
+              <div class="field-group" style="flex:1;">
+                <label for="sb-url">Supabase Project URL</label>
+                <input type="text" id="sb-url" placeholder="https://xxxx.supabase.co" />
+              </div>
+              <div class="field-group" style="flex:1;">
+                <label for="sb-key">Anon / Publishable Key</label>
+                <input type="password" id="sb-key" placeholder="eyJ..." />
+              </div>
+            </div>
+            <div class="inline-row">
+              <div class="field-group" style="width:130px;">
+                <label for="sb-room-code">Room Code</label>
+                <input type="text" id="sb-room-code" maxlength="8" />
+              </div>
+              <button type="button" id="sb-connect-btn" class="btn primary small" style="margin-top:14px;">Join / Create</button>
+              <button type="button" id="sb-copy-invite-btn" class="btn small hidden" style="margin-top:14px;">📋 Invite Link</button>
+              <button type="button" id="sb-disconnect-btn" class="btn danger small hidden" style="margin-top:14px;">Leave</button>
+            </div>
+            <div id="sb-status" class="muted">Disconnected · Roles auto-shuffle &amp; rotate every round.</div>
+            <div id="sb-players-list" class="sb-players"><div class="muted">Not connected to a room.</div></div>
+            <button type="button" id="sb-start-btn" class="btn primary" disabled>Deploy Round (Auto-Shuffle Roles)</button>
+          </div>
+        </div>
+
+        <!-- Right Column: Difficulty & Tactical Briefing -->
+        <div class="glass-card">
+          <div class="field-group">
+            <label>Mission Difficulty Tier</label>
+            <div class="diff-row">
+              <button type="button" class="diff-btn" data-diff="standard">STANDARD</button>
+              <button type="button" class="diff-btn active" data-diff="veteran">VETERAN</button>
+              <button type="button" class="diff-btn" data-diff="nightmare">NIGHTMARE</button>
+            </div>
+          </div>
+          <div id="diff-desc" class="diff-desc-box"></div>
+          <ul class="briefing-list">
+            <li><strong>Dynamic Rules (REV-XXX):</strong> Every round scrambles wire trees, strip digits, keypad columns, Simon matrices &amp; radio frequencies.</li>
+            <li><strong>Random Rotating Roles:</strong> 1 Defuser sees the 3D briefcase; 1–3 Blind Experts share redacted pages of the 2-Page Field Book. Roles rotate every round automatically.</li>
+            <li><strong>Edgework Matters:</strong> Inspect Left Wall (Face 3) for Batteries &amp; DB-25 Port and Right Wall (Face 4) for Serial &amp; Indicator LED.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================================================================
+         DEFUSER / SOLO IN-GAME HUD
+         =================================================================== -->
+    <div id="hud-layer" class="hidden">
+      <div class="hud-top">
+        <div class="hud-pill-group">
+          <span id="hud-role-badge">SOLO</span>
+          <span>|</span>
+          <span id="hud-rev-badge">REV-000</span>
+        </div>
+
+        <div class="hud-pill-group">
+          <span id="hud-timer" class="hud-timer">04:15</span>
+          <span>|</span>
+          <span id="hud-strikes" class="hud-strikes">✕ 0/3</span>
+          <span>|</span>
+          <span id="hud-solved">MODULES 0/5</span>
+        </div>
+
+        <div style="display:flex; gap:6px; align-items:center;">
+          <span id="hud-vent-warn" class="vent-warn-pill hidden">⚠ BACK VENT</span>
+          <button type="button" id="hud-manual-btn" class="btn small primary">📖 Manual [M]</button>
+          <button type="button" id="hud-abort-btn" class="btn small danger">Abort</button>
+        </div>
+      </div>
+
+      <div class="hud-bottom">
+        <div class="face-dock">
+          <button type="button" class="face-btn active" data-face="front">1 Front</button>
+          <button type="button" class="face-btn" data-face="top">2 Top</button>
+          <button type="button" class="face-btn" data-face="left">3 Left (Bat/Port)</button>
+          <button type="button" class="face-btn" data-face="right">4 Right (Serial/Ind)</button>
+          <button type="button" class="face-btn" data-face="close">5 Zoom</button>
+          <button type="button" class="face-btn" data-face="back">6 Back (Vent)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- SOLO SLIDE-OVER BOOK MANUAL DRAWER -->
+    <div id="manual-drawer" class="hidden">
+      <div id="solo-book-mount"></div>
+    </div>
+
+    <!-- ===================================================================
+         BLIND EXPERT FULLSCREEN 2-PAGE BOOK VIEW
+         =================================================================== -->
+    <div id="expert-layer" class="hidden">
+      <div class="expert-header">
+        <div>
+          <strong id="exp-role-badge" class="expert-col">EXPERT 1</strong>
+          <span> · </span>
+          <span id="exp-rev-badge">REV-000</span>
+        </div>
+        <div id="exp-squad-info" class="muted">SEED</div>
+        <button type="button" id="exp-abort-btn" class="btn small danger">Leave Round</button>
+      </div>
+      <div id="expert-book-mount"></div>
+    </div>
+
+    <!-- ===================================================================
+         OPERATOR PROFILE MODAL
+         =================================================================== -->
+    <div id="profile-modal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>OPERATOR DOSSIER</h2>
+          <button type="button" id="profile-close-btn" class="btn small">✕</button>
+        </div>
+        <div class="profile-grid">
+          <div class="field-group">
+            <label for="prof-callsign-input">Callsign</label>
+            <div class="inline-row">
+              <input type="text" id="prof-callsign-input" maxlength="14" />
+              <button type="button" id="prof-save-btn" class="btn small primary">Save</button>
+            </div>
+            <div style="margin-top:6px;">
+              <strong id="prof-rank-title">I · Recruit</strong>
+              <div class="xp-bar-track"><div id="prof-xp-bar" class="xp-bar-fill"></div></div>
+              <small id="prof-xp-text" class="muted"></small>
+            </div>
+            <label style="margin-top:6px;">Tactical Patch</label>
+            <div id="prof-patch-grid" class="patch-grid"></div>
+          </div>
+
+          <div class="field-group">
+            <label>Career Record</label>
+            <div id="prof-stats-grid" class="stats-quad"></div>
+            <label style="margin-top:6px;">Service Medals</label>
+            <div id="prof-medals-grid" class="medals-grid"></div>
+          </div>
+        </div>
+        <div class="field-group">
+          <label>Recent Missions (Last 8)</label>
+          <div id="prof-history-list" class="hist-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================================================================
+         MISSION DEBRIEF MODAL
+         =================================================================== -->
+    <div id="debrief-modal" class="modal-backdrop hidden">
+      <div class="modal-card" style="max-width:520px;">
+        <div id="debrief-banner" class="debrief-banner win">BOMB DEFUSED</div>
+        <p id="debrief-reason" class="debrief-reason"></p>
+        <div id="debrief-stats" class="debrief-stats"></div>
+        <div id="debrief-rewards" class="debrief-rewards"></div>
+        <div class="debrief-actions">
+          <button type="button" id="debrief-next-round-btn" class="btn primary">Next Round (Rotate Roles)</button>
+          <button type="button" id="debrief-lobby-btn" class="btn">Return to Lobby</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ROLE REVEAL SPLASH -->
+    <div id="role-reveal-overlay" class="hidden">
+      <div id="role-reveal-title" class="reveal-title">YOU ARE THE DEFUSER</div>
+      <div id="role-reveal-sub" class="reveal-sub"></div>
+      <div id="role-reveal-squad" class="reveal-squad"></div>
+    </div>
+
+    <!-- TOAST -->
+    <div id="toast-msg" class="hidden"></div>
+  </div>
+
+  <!-- External Libraries (cached by Service Worker for offline Solo / Voice Co-op) -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

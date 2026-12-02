@@ -1,0 +1,30 @@
+{
+  "name": "Deadman's Circuit \u2014 Hardcore 3D Bomb Defusal",
+  "short_name": "Deadman's Circuit",
+  "description": "Asymmetric 2\u20134 player 3D bomb defusal game with dynamic per-round rules, interactive 2-page Field Manual, automatic role rotation, and Supabase Realtime multiplayer.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0b0e13",
+  "theme_color": "#0b0e13",
+  "categories": [
+    "games",
+    "puzzle",
+    "entertainment"
+  ],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
