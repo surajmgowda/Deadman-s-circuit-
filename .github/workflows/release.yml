@@ -1,0 +1,127 @@
+name: Build & Release Deadman's Circuit
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release version tag (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build Android APK & Web Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Prepare web assets & bundle offline Three.js
+        run: |
+          mkdir -p www/vendor dist
+          cp -f *.html *.css *.js *.png *.webmanifest www/ 2>/dev/null || true
+          [ -d js ] && cp -rf js www/ || true
+          [ -d icons ] && cp -rf icons www/ || true
+
+          # Auto-fix flat repo paths if js/ or icons/ subfolders are absent
+          if [ ! -d www/js ] && [ -f www/index.html ]; then
+            sed -i 's|\./js/main\.js|./main.js|g; s|\./icons/icon-192\.png|./icon-192.png|g' www/index.html
+          fi
+          if [ ! -d www/icons ] && [ -f www/manifest.webmanifest ]; then
+            sed -i 's|\./icons/|./|g' www/manifest.webmanifest
+          fi
+
+          # Bundle Three.js locally so Solo & Voice Co-op work 100% offline on first launch
+          curl -fsSL https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js -o www/vendor/three.min.js
+          sed -i 's|https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js|./vendor/three.min.js|g' www/index.html
+
+          # Package standalone offline web bundle ZIP
+          (cd www && zip -r ../dist/Deadmans-Circuit-Web.zip .)
+
+          # Remove Service Worker inside APK WebView bundle to avoid stale caching
+          rm -f www/sw.js
+
+      - name: Initialize Capacitor Android project
+        run: |
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.deadmanscircuit.app",
+            "appName": "Deadman's Circuit",
+            "webDir": "www",
+            "server": {
+              "androidScheme": "https"
+            }
+          }
+          EOF
+          npx cap add android
+          npx cap sync android
+
+      - name: Configure automatic landscape mode & app icon
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q 'android:screenOrientation' "$MANIFEST"; then
+            sed -i '0,/<activity/s|<activity|<activity android:screenOrientation="sensorLandscape"|' "$MANIFEST"
+          fi
+
+          ICON_SRC=""
+          [ -f www/icon-512.png ] && ICON_SRC="www/icon-512.png"
+          [ -f www/icons/icon-512.png ] && ICON_SRC="www/icons/icon-512.png"
+          if [ -n "$ICON_SRC" ]; then
+            rm -rf android/app/src/main/res/mipmap-anydpi-v26
+            for dir in android/app/src/main/res/mipmap-*dpi; do
+              [ -d "$dir" ] || continue
+              rm -f "$dir"/ic_launcher*.png "$dir"/ic_launcher*.webp
+              cp -f "$ICON_SRC" "$dir/ic_launcher.png"
+              cp -f "$ICON_SRC" "$dir/ic_launcher_round.png"
+            done
+          fi
+
+      - name: Build installable Android APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Deadmans-Circuit-Android.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || 'v1.0.0' }}
+          name: "Deadman's Circuit ${{ inputs.release_tag || 'v1.0.0' }}"
+          body: |
+            ## Deadman's Circuit — Official Release
+
+            ### Downloads
+            - **Android App (`Deadmans-Circuit-Android.apk`)** — Download on your Android phone and tap to install (enable *Install unknown apps* if prompted). Launches natively in landscape mode and works offline for Solo & Voice Co-op.
+            - **Offline Web Bundle (`Deadmans-Circuit-Web.zip`)** — Unzip and host anywhere, or play live on GitHub Pages.
+
+            ### Features
+            - Photorealistic 3D PBR ordnance briefcase with 6 puzzle modules
+            - Dynamic per-round `REV-XXX` rules & interactive 2-page Book Field Manual
+            - Automatic random role rotation every round (Voice Co-op & Supabase Live)
+            - Standard, Veteran, and Nightmare tiers + persistent Operator Profile
+          files: |
+            dist/Deadmans-Circuit-Android.apk
+            dist/Deadmans-Circuit-Web.zip
+          fail_on_unmatched_files: true
