@@ -920,26 +920,41 @@ export class BombScene3D {
       ctx.fillStyle = btnColorHex;
       ctx.fillRect(0, 0, cw, ch);
       ctx.fillStyle = mod.color === "white" || mod.color === "yellow" ? "#111827" : "#f8fafc";
-      ctx.font = "bold 42px monospace";
+      ctx.font = "bold 48px monospace";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(mod.label, cw / 2, ch / 2);
     }).tex);
 
-    const btnMesh = new THREE.Mesh(
-      this._track(new THREE.CylinderGeometry(0.32, 0.34, 0.18, 28)),
-      this._track(new THREE.MeshStandardMaterial({ map: capTex, roughness: 0.3, metalness: 0.15 }))
-    );
-    btnMesh.rotation.x = Math.PI / 2;
-    btnMesh.rotation.y = -Math.PI / 2; // orient text upright
-    btnMesh.position.set(-0.14, -0.06, 0.14);
-    btnMesh.castShadow = true;
-    btnMesh.userData = {
+    const btnUserData = {
       action: "button_hold",
       label: `Button [${mod.color.toUpperCase()} "${mod.label}"] (Tap or Hold)`
     };
+
+    const btnMesh = new THREE.Group();
+    btnMesh.position.set(-0.14, -0.06, 0.14);
+
+    // Solid cylinder body (prevents text from smearing along button sides)
+    const btnBody = new THREE.Mesh(
+      this._track(new THREE.CylinderGeometry(0.32, 0.34, 0.18, 28)),
+      this._track(new THREE.MeshStandardMaterial({ color: btnColorHex, roughness: 0.32, metalness: 0.15 }))
+    );
+    btnBody.rotation.x = Math.PI / 2;
+    btnBody.castShadow = true;
+    btnBody.userData = btnUserData;
+    btnMesh.add(btnBody);
+
+    // Upright front-facing label disc (+Z normal, guaranteed upright text)
+    const btnCap = new THREE.Mesh(
+      this._track(new THREE.CircleGeometry(0.315, 28)),
+      this._track(new THREE.MeshStandardMaterial({ map: capTex, roughness: 0.3, metalness: 0.1 }))
+    );
+    btnCap.position.set(0, 0, 0.092);
+    btnCap.userData = btnUserData;
+    btnMesh.add(btnCap);
+
     bay.add(btnMesh);
-    this.interactables.push(btnMesh);
+    this.interactables.push(btnBody, btnCap);
 
     // Side frosted diffuser strip + local PointLight
     const stripMat = this._track(new THREE.MeshStandardMaterial({
