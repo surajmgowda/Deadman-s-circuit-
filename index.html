@@ -29,8 +29,11 @@
     <div id="lobby-overlay">
       <div class="lobby-topbar">
         <div class="brand-block">
-          <h1>Deadman's Circuit</h1>
-          <span class="brand-tag">MK-VIII // DYNAMIC EOD</span>
+          <img src="./icon-192.png" alt="Deadman's Circuit Emblem" class="brand-logo" />
+          <div class="brand-text">
+            <h1>Deadman's Circuit</h1>
+            <span class="brand-tag">MK-VIII // DYNAMIC EOD</span>
+          </div>
         </div>
         <div class="topbar-right">
           <button type="button" id="pwa-install-btn" class="icon-btn install-cta hidden">⬇ Install App</button>
@@ -56,13 +59,8 @@
 
           <!-- TAB 1: SOLO -->
           <div id="panel-solo" class="field-group">
-            <p class="muted" style="margin:0;">Practice all 6 PBR modules solo with the slide-over 2-page EOD Field Binder (<strong>M</strong> key).</p>
-            <label for="solo-seed">Round Bomb Seed</label>
-            <div class="inline-row">
-              <input type="text" id="solo-seed" maxlength="10" placeholder="6-CHAR SEED" />
-              <button type="button" id="solo-rand-seed" class="btn small">🎲 Roll</button>
-            </div>
-            <button type="button" id="solo-start-btn" class="btn primary" style="margin-top:6px;">DEPLOY SOLO MISSION</button>
+            <p class="muted" style="margin:0; line-height:1.45;">Practice all 6 PBR modules solo with the slide-over 2-page EOD Field Binder (<strong>M</strong> key). Every deployment automatically generates a fresh bomb hardware layout and <strong>REV-XXX</strong> rulebook.</p>
+            <button type="button" id="solo-start-btn" class="btn primary" style="margin-top:10px; padding:11px 14px;">DEPLOY SOLO MISSION</button>
           </div>
 
           <!-- TAB 2: VOICE CO-OP (Zero-Backend Auto Role Rotation) -->

@@ -164,8 +164,6 @@ const ui = {
   diffDesc: $("diff-desc"),
 
   // Solo controls
-  soloSeed: $("solo-seed"),
-  soloRandSeed: $("solo-rand-seed"),
   soloStartBtn: $("solo-start-btn"),
 
   // Voice Co-op controls (with Automated Random Role Rotation!)
@@ -928,14 +926,8 @@ ui.diffBtns.forEach(btn => {
   });
 });
 
-ui.soloRandSeed.addEventListener("click", () => {
-  ui.soloSeed.value = randomSeedCode(6);
-  SFX.click();
-});
-
 ui.soloStartBtn.addEventListener("click", () => {
-  const seed = (ui.soloSeed.value || randomSeedCode(6)).trim().toUpperCase();
-  ui.soloSeed.value = seed;
+  const seed = randomSeedCode(6);
   startRound({
     mode: "solo",
     role: "solo",
@@ -1095,7 +1087,6 @@ ui.debriefNextRoundBtn.addEventListener("click", () => {
     });
   } else {
     const nextSeed = randomSeedCode(6);
-    ui.soloSeed.value = nextSeed;
     startRound({
       mode: "solo",
       role: "solo",
@@ -1162,7 +1153,6 @@ window.addEventListener("keydown", (e) => {
 function init() {
   applyAutoLandscape();
   refreshProfileChip();
-  ui.soloSeed.value = randomSeedCode(6);
   ui.voiceSeed.value = randomSeedCode(6);
   ui.voiceRosterInput.value = `${profile.callsign}, VIPER, GHOST`;
   ui.diffDesc.textContent = DIFFICULTIES[selectedDiff].desc;
