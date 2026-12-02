@@ -33,7 +33,9 @@ export function assignRoundRoles(playerIds, {
   roundNumber = 1,
   lastDefuserId = null,
   rotationQueue = [],
-  cyclePlayed = []
+  cyclePlayed = [],
+  moleMode = false,
+  lastMoleId = null
 } = {}) {
   const uniqueIds = Array.from(new Set(playerIds)).sort();
   if (uniqueIds.length === 0) return { roles: {}, defuserId: null, nextQueue: [], nextCyclePlayed: [] };
@@ -81,7 +83,16 @@ export function assignRoundRoles(playerIds, {
     ...Object.fromEntries(others.map((pid, idx) => [pid, `expert${idx + 1}`]))
   });
 
-  return { roles, defuserId, nextQueue, nextCyclePlayed };
+  // Secret Mole assignment (3-4P only, always an Expert, avoids back-to-back Mole)
+  let moleId = null;
+  if (moleMode && others.length >= 2) {
+    const moleRng = mulberry32(fnv1a(`MOLE::${seed}::R${roundNumber}::${others.join(",")}`));
+    let moleCandidates = others.filter(id => id !== lastMoleId);
+    if (moleCandidates.length === 0) moleCandidates = others.slice();
+    moleId = moleCandidates[Math.floor(moleRng() * moleCandidates.length)];
+  }
+
+  return { roles, defuserId, moleId, nextQueue, nextCyclePlayed };
 }
 
 /**
@@ -90,16 +101,18 @@ export function assignRoundRoles(playerIds, {
  * steps through full randomized rotation cycles so every player gets Defuser once
  * per cycle with zero back-to-back repeats.
  */
-export function computeVoiceCoopRoles(rosterNames, baseSeed, roundNumber) {
+export function computeVoiceCoopRoles(rosterNames, baseSeed, roundNumber, moleMode = false) {
   const clean = Array.from(new Set(
     rosterNames.map(s => String(s || "").trim().toUpperCase()).filter(Boolean)
   )).sort();
-  if (clean.length <= 1) return { roles: {}, roundSeed: baseSeed, roster: clean };
+  if (clean.length <= 1) return { roles: {}, moleId: null, roundSeed: baseSeed, roster: clean };
 
   let lastDefuserId = null;
+  let lastMoleId = null;
   let queue = [];
   let cyclePlayed = [];
   let roles = {};
+  let moleId = null;
   const targetRound = Math.max(1, roundNumber);
 
   for (let r = 1; r <= targetRound; r++) {
@@ -108,10 +121,14 @@ export function computeVoiceCoopRoles(rosterNames, baseSeed, roundNumber) {
       roundNumber: r,
       lastDefuserId,
       rotationQueue: queue,
-      cyclePlayed
+      cyclePlayed,
+      moleMode,
+      lastMoleId
     });
     roles = step.roles;
     lastDefuserId = step.defuserId;
+    moleId = step.moleId;
+    lastMoleId = step.moleId;
     queue = step.nextQueue;
     cyclePlayed = step.nextCyclePlayed;
   }
@@ -124,7 +141,7 @@ export function computeVoiceCoopRoles(rosterNames, baseSeed, roundNumber) {
     roundSeed = "";
     for (let i = 0; i < 6; i++) roundSeed += chars[Math.floor(rRng() * chars.length)];
   }
-  return { roles, roundSeed, roster: clean };
+  return { roles, moleId, roundSeed, roster: clean };
 }
 
 /**
@@ -156,6 +173,8 @@ export class SupabaseRoom {
     this.activeRoundId = null;
     this.currentRoles = Object.freeze({});
     this.lobbyDifficulty = "veteran";
+    this.lobbyMoleMode = false;
+    this.lastMoleId = null;
     this._defuserOfflineNotified = false;
     this._connected = false;
     this._syncTimer = null;
@@ -281,6 +300,8 @@ export class SupabaseRoom {
     this.activeRoundId = null;
     this.currentRoles = Object.freeze({});
     this.lobbyDifficulty = "veteran";
+    this.lobbyMoleMode = false;
+    this.lastMoleId = null;
     this._defuserOfflineNotified = false;
   }
 
@@ -358,15 +379,20 @@ export class SupabaseRoom {
     if (this.cb.onChatMessage) this.cb.onChatMessage(payload);
   }
 
-  hostSyncDifficulty(difficulty) {
+  hostSyncLobbySettings({ difficulty, moleMode } = {}) {
     if (!this.isHost || !this._connected) return;
-    this.lobbyDifficulty = difficulty;
-    this.send("LOBBY_SETTINGS", { difficulty });
+    if (difficulty) this.lobbyDifficulty = difficulty;
+    if (typeof moleMode === "boolean") this.lobbyMoleMode = moleMode;
+    this.send("LOBBY_SETTINGS", {
+      difficulty: this.lobbyDifficulty,
+      moleMode: this.lobbyMoleMode
+    });
   }
 
   _onLobbySettings(payload) {
-    if (!payload || !payload.difficulty) return;
-    this.lobbyDifficulty = payload.difficulty;
+    if (!payload) return;
+    if (payload.difficulty) this.lobbyDifficulty = payload.difficulty;
+    if (typeof payload.moleMode === "boolean") this.lobbyMoleMode = payload.moleMode;
     if (this.cb.onLobbySettings) this.cb.onLobbySettings(payload);
   }
 
@@ -379,22 +405,25 @@ export class SupabaseRoom {
    * Host launches a new round with fresh random seed & locked automatic role rotation.
    * Roles cannot be chosen or overridden by the host or any player.
    */
-  hostStartRound(difficulty = "veteran") {
+  hostStartRound(difficulty = "veteran", moleMode = false) {
     if (!this.isHost || !this._connected) return;
     if (this.players.length < 2) {
       if (this.cb.onError) this.cb.onError("Need at least 2 players in room to start Live Multiplayer.");
       return;
     }
+    const activeMoleMode = Boolean(moleMode) && this.players.length >= 3;
     const nextRound = this.roundNumber + 1;
     const seed = randomSeedCode(6);
     const ids = this.players.map(p => p.clientId);
 
-    const { roles, defuserId, nextQueue, nextCyclePlayed } = assignRoundRoles(ids, {
+    const { roles, defuserId, moleId, nextQueue, nextCyclePlayed } = assignRoundRoles(ids, {
       seed: `${this.roomCode}_${seed}`,
       roundNumber: nextRound,
       lastDefuserId: this.lastDefuserId,
       rotationQueue: this.rotationQueue,
-      cyclePlayed: this.cyclePlayed
+      cyclePlayed: this.cyclePlayed,
+      moleMode: activeMoleMode,
+      lastMoleId: this.lastMoleId
     });
 
     const roundId = `R${nextRound}_${seed}_${Date.now().toString(36)}`;
@@ -403,10 +432,13 @@ export class SupabaseRoom {
       roundNumber: nextRound,
       seed,
       difficulty,
+      moleMode: activeMoleMode,
+      moleId,
       roles,
       totalPlayers: ids.length,
       playerNames: Object.fromEntries(this.players.map(p => [p.clientId, p.callsign])),
       lastDefuserId: defuserId,
+      lastMoleId: moleId,
       rotationQueue: nextQueue,
       cyclePlayed: nextCyclePlayed
     };
@@ -420,6 +452,7 @@ export class SupabaseRoom {
     this._defuserOfflineNotified = false;
     this.roundNumber = payload.roundNumber || (this.roundNumber + 1);
     this.lastDefuserId = payload.lastDefuserId || this.lastDefuserId;
+    if (payload.lastMoleId) this.lastMoleId = payload.lastMoleId;
     this.rotationQueue = Array.isArray(payload.rotationQueue) ? payload.rotationQueue.slice() : [];
     this.cyclePlayed = Array.isArray(payload.cyclePlayed) ? payload.cyclePlayed.slice() : [];
     this.currentRoles = Object.freeze({ ...(payload.roles || {}) });
@@ -445,7 +478,7 @@ export class SupabaseRoom {
     if (!this.isHost) return;
     if (payload && payload.from === this.clientId) return;
     // Always share current lobby difficulty with newly joined players
-    this.send("LOBBY_SETTINGS", { difficulty: this.lobbyDifficulty });
+    this.send("LOBBY_SETTINGS", { difficulty: this.lobbyDifficulty, moleMode: this.lobbyMoleMode });
     if (!this.activeRoundId) return;
     if (this.cb.getSyncSnapshot) {
       const snap = this.cb.getSyncSnapshot();
@@ -467,6 +500,7 @@ export class SupabaseRoom {
     this.activeRoundId = payload.roundId || this.activeRoundId;
     this.roundNumber = payload.roundNumber || this.roundNumber;
     this.lastDefuserId = payload.lastDefuserId || this.lastDefuserId;
+    if (payload.lastMoleId) this.lastMoleId = payload.lastMoleId;
     this.rotationQueue = Array.isArray(payload.rotationQueue) ? payload.rotationQueue.slice() : [];
     this.cyclePlayed = Array.isArray(payload.cyclePlayed) ? payload.cyclePlayed.slice() : [];
     this.currentRoles = Object.freeze({ ...(payload.roles || {}) });

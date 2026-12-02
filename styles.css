@@ -1366,3 +1366,141 @@ input:focus, select:focus { border-color: var(--accent); }
   font-size: 0.74rem;
   padding: 5px 8px;
 }
+
+/* =========================================================================
+   v8.7 REDESIGNED MISSION CONFIG CARD, CLEAN LOBBY & MOLE MODE UI
+   ========================================================================= */
+.profile-chip {
+  padding: 5px 10px 5px 6px;
+}
+.chip-info {
+  line-height: 1.25;
+  gap: 1px;
+}
+.solo-clean-panel {
+  justify-content: center;
+  gap: 12px;
+  padding-top: 8px;
+}
+.solo-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mini-tag {
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #cbd5e1;
+  border-radius: 99px;
+  padding: 3px 9px;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+.mission-config-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+.diff-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 6px;
+}
+.diff-name { font-weight: 800; letter-spacing: 0.05em; }
+.diff-sub { font-size: 0.62rem; opacity: 0.78; font-weight: 600; }
+.diff-spec-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.spec-pill {
+  background: rgba(10, 14, 22, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 7px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.spec-pill span {
+  font-size: 0.58rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.spec-pill strong {
+  font-size: 0.78rem;
+  color: #f8fafc;
+}
+.spec-pill.warn strong { color: #fca5a5; }
+.spec-pill.gold strong { color: #fcd34d; }
+.protocol-box {
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  padding-top: 8px;
+}
+.protocol-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.proto-btn {
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #cbd5e1;
+  border-radius: 7px;
+  padding: 9px 8px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+.proto-btn.active {
+  border-color: #36d399;
+  background: rgba(16, 185, 129, 0.16);
+  color: #a7f3d0;
+}
+.proto-btn[data-mole="true"].active {
+  border-color: #ef4444;
+  background: rgba(220, 38, 38, 0.22);
+  color: #fecaca;
+}
+.mole-pill {
+  background: rgba(220, 38, 38, 0.35) !important;
+  border-color: #ef4444 !important;
+  color: #fecaca !important;
+}
+.mole-accuse-btn {
+  background: rgba(185, 28, 28, 0.35) !important;
+  border-color: #ef4444 !important;
+  color: #fecaca !important;
+}
+.accuse-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.accuse-target-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #171e2b;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #f8fafc;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.accuse-target-btn:hover {
+  background: rgba(220, 38, 38, 0.25);
+  border-color: #ef4444;
+}
+.mole-col { color: #f87171 !important; }
+.reward-pill.crimson {
+  background: rgba(220, 38, 38, 0.25);
+  border: 1px solid #ef4444;
+  color: #fecaca;
+}

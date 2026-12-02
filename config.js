@@ -1,5 +1,5 @@
 /**
- * Deadman's Circuit v8.6 — Configuration & Constants
+ * Deadman's Circuit v8.7 — Configuration & Constants
  * Preconfigured with Supabase Realtime (Broadcast + Presence) for 1-click lobbies.
  * (No database tables required — Broadcast & Presence work out of the box.)
  */
@@ -8,7 +8,7 @@ export const SUPABASE_CONFIG = {
   anonKey: "sb_publishable_B6iYM1uSaJT6H8qVxdDiww_10zDINpZ"
 };
 
-export const APP_VERSION = "8.6.0";
+export const APP_VERSION = "8.7.0";
 export const APP_TITLE = "Deadman's Circuit";
 export const PROFILE_STORAGE_KEY = "deadmans_circuit_profile_v8";
 export const CONFIG_STORAGE_KEY = "deadmans_circuit_sb_cfg_v8";

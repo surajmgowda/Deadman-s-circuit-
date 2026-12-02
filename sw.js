@@ -1,4 +1,4 @@
-const CACHE_NAME = "deadmans-circuit-v8.6.0-flat";
+const CACHE_NAME = "deadmans-circuit-v8.7.0-flat";
 const CORE_ASSETS = [
   "./",
   "./index.html",

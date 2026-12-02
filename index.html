@@ -44,6 +44,7 @@
               <small id="chip-rank">Recruit · 0 XP</small>
             </span>
           </button>
+          <button type="button" id="briefing-open-btn" class="icon-btn" title="How to Play">❓ How to Play</button>
           <button type="button" id="mute-btn" class="icon-btn" title="Toggle Audio">🔊</button>
         </div>
       </div>
@@ -58,14 +59,18 @@
           </div>
 
           <!-- TAB 1: SOLO -->
-          <div id="panel-solo" class="field-group">
-            <p class="muted" style="margin:0; line-height:1.45;">Practice all 6 PBR modules solo with the slide-over 2-page EOD Field Binder (<strong>M</strong> key). Every deployment automatically generates a fresh bomb hardware layout and <strong>REV-XXX</strong> rulebook.</p>
-            <button type="button" id="solo-start-btn" class="btn primary" style="margin-top:10px; padding:11px 14px;">DEPLOY SOLO MISSION</button>
+          <div id="panel-solo" class="field-group solo-clean-panel">
+            <div class="solo-badges">
+              <span class="mini-tag">6 3D Modules</span>
+              <span class="mini-tag">Live Field Manual [M]</span>
+              <span class="mini-tag">Offline Ready</span>
+            </div>
+            <button type="button" id="solo-start-btn" class="btn primary" style="padding:12px 14px;">DEPLOY SOLO MISSION</button>
           </div>
 
           <!-- TAB 2: VOICE CO-OP (Zero-Backend Auto Role Rotation) -->
           <div id="panel-voice" class="field-group hidden">
-            <label for="voice-roster">Squad Roster (2–4 Callsigns, comma-separated — same on all devices)</label>
+            <label for="voice-roster">Squad Roster (2–4 Players)</label>
             <input type="text" id="voice-roster" placeholder="ALPHA, BRAVO, CHARLIE" />
 
             <div class="inline-row">
@@ -117,28 +122,42 @@
               <button type="button" id="lobby-mute-btn" class="btn small hidden">🔊 Mic ON</button>
               <button type="button" id="lobby-comms-btn" class="btn small">💬 Comms <span id="lobby-unread-dot" class="unread-dot hidden"></span></button>
             </div>
-            <div id="sb-status" class="muted">Server Ready · Roles are locked &amp; randomly rotated every round (no manual switching).</div>
+            <div id="sb-status" class="muted">Server Ready · Tap Join / Create</div>
             <div id="sb-players-list" class="sb-players"><div class="muted">Not connected to a room.</div></div>
             <button type="button" id="sb-start-btn" class="btn primary" disabled>Deploy Round (Locked Random Rotation)</button>
           </div>
         </div>
 
-        <!-- Right Column: Difficulty & Tactical Briefing -->
-        <div class="glass-card">
+        <!-- Right Column: Clean Mission Setup (Difficulty + Squad Mode) -->
+        <div class="glass-card mission-config-card">
           <div class="field-group">
-            <label>Mission Difficulty Tier</label>
+            <label>Difficulty</label>
             <div class="diff-row">
-              <button type="button" class="diff-btn" data-diff="standard">STANDARD</button>
-              <button type="button" class="diff-btn active" data-diff="veteran">VETERAN</button>
-              <button type="button" class="diff-btn" data-diff="nightmare">NIGHTMARE</button>
+              <button type="button" class="diff-btn" data-diff="standard">
+                <span class="diff-name">STANDARD</span>
+                <small class="diff-sub">5:00 · 3✕</small>
+              </button>
+              <button type="button" class="diff-btn active" data-diff="veteran">
+                <span class="diff-name">VETERAN</span>
+                <small class="diff-sub">4:15 · Vent</small>
+              </button>
+              <button type="button" class="diff-btn" data-diff="nightmare">
+                <span class="diff-name">NIGHTMARE</span>
+                <small class="diff-sub">3:30 · 2✕</small>
+              </button>
             </div>
           </div>
-          <div id="diff-desc" class="diff-desc-box"></div>
-          <ul class="briefing-list">
-            <li><strong>Dynamic Rules (REV-XXX):</strong> Every round scrambles wire trees, strip digits, keypad columns, Simon matrices &amp; radio frequencies.</li>
-            <li><strong>Random Rotating Roles:</strong> 1 Defuser sees the 3D briefcase; 1–3 Blind Experts share redacted pages of the 2-Page Field Book. Roles rotate every round automatically.</li>
-            <li><strong>Edgework Matters:</strong> Inspect Left Wall (Face 3) for Batteries &amp; DB-25 Port and Right Wall (Face 4) for Serial &amp; Indicator LED.</li>
-          </ul>
+
+          <div id="diff-spec-grid" class="diff-spec-grid"></div>
+          <div id="diff-desc" class="hidden"></div>
+
+          <div class="field-group protocol-box">
+            <label>Squad Mode (3–4P)</label>
+            <div class="protocol-row">
+              <button type="button" class="proto-btn active" data-mole="false">🤝 CO-OP</button>
+              <button type="button" class="proto-btn" data-mole="true">🕵️ MOLE MODE</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -164,6 +183,7 @@
 
         <div style="display:flex; gap:6px; align-items:center;">
           <span id="hud-vent-warn" class="vent-warn-pill hidden">⚠ BACK VENT</span>
+          <button type="button" id="hud-accuse-btn" class="btn small mole-accuse-btn hidden" title="Accuse the Secret Mole (1× per round)">🎯 Accuse</button>
           <button type="button" id="hud-voice-btn" class="btn small hidden" title="Toggle Voice / Mute">🎤 Voice</button>
           <button type="button" id="hud-comms-btn" class="btn small hidden" title="Squad Comms">💬 <span id="hud-unread-dot" class="unread-dot hidden"></span></button>
           <button type="button" id="hud-manual-btn" class="btn small primary">📖 Manual [M]</button>
@@ -299,6 +319,43 @@
           <button type="button" id="debrief-next-round-btn" class="btn primary">Next Round (Rotate Roles)</button>
           <button type="button" id="debrief-lobby-btn" class="btn">Return to Lobby</button>
         </div>
+      </div>
+    </div>
+
+    <!-- ===================================================================
+         HOW TO PLAY MODAL (All Instructions Consolidated Here)
+         =================================================================== -->
+    <div id="briefing-modal" class="modal-backdrop hidden">
+      <div class="modal-card" style="max-width:580px;">
+        <div class="modal-head">
+          <h2>📖 HOW TO PLAY</h2>
+          <button type="button" id="briefing-close-btn" class="btn small">✕</button>
+        </div>
+        <ul class="briefing-list" style="margin:0; gap:8px;">
+          <li><strong>Roles &amp; Locked Rotation:</strong> 1 <strong>Defuser</strong> operates the 3D briefcase while 1–3 <strong>Blind Experts</strong> read the 2-Page Field Manual. Roles are randomly assigned in a locked round-robin cycle every round.</li>
+          <li><strong>Dynamic Rules (REV-XXX):</strong> Every round scrambles wire trees, button strip digits, keypad columns, Simon matrices &amp; radio frequencies.</li>
+          <li><strong>Edgework (Side Walls):</strong> Check <strong>Face 3 (Left)</strong> for Batteries &amp; DB-25 Port and <strong>Face 4 (Right)</strong> for Serial Number &amp; Indicator LED. In Veteran/Nightmare, watch <strong>Face 6 (Back)</strong> for the Thermal Vent.</li>
+          <li><strong>Supabase Live (Online):</strong> Tap <strong>Join / Create</strong>, share the <strong>Invite Link</strong>, and use built-in <strong>🎤 Voice</strong> or <strong>💬 Comms</strong>.</li>
+          <li><strong>Voice Co-op (Offline):</strong> Enter the same 2–4 names in <strong>Squad Roster</strong>, same <strong>Base Seed</strong>, pick your own name in <strong>Who Are You?</strong>, and tap Deploy.</li>
+          <li><strong>🕵️ Mole Mode (3–4P):</strong> One Expert is secretly the <strong>Mole</strong> trying to trigger detonation. All Experts get the <strong>full manual</strong> to catch bluffs, and the Defuser gets <strong>1 🎯 Accuse</strong> (+30s &amp; lock out Mole if right; +1 Strike if wrong).</li>
+          <li><strong>Controls:</strong> Drag to orbit bomb · Pinch/Scroll to zoom · Keys <strong>1–6</strong> switch faces · <strong>M</strong> toggles Solo manual · <strong>← / →</strong> flips manual pages.</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- ===================================================================
+         DEFUSER ACCUSE MOLE MODAL (1× Per Round in Mole Mode)
+         =================================================================== -->
+    <div id="accuse-modal" class="modal-backdrop hidden">
+      <div class="modal-card" style="max-width:420px;">
+        <div class="modal-head">
+          <h2>🎯 EXPOSE THE MOLE</h2>
+          <button type="button" id="accuse-close-btn" class="btn small">✕</button>
+        </div>
+        <p class="muted" style="margin:0 0 8px; font-size:0.75rem;">
+          1 accusation per round. Correct = Mole locked out &amp; <strong>+30s</strong>. Wrong = <strong>+1 Strike</strong>.
+        </p>
+        <div id="accuse-list" class="accuse-list"></div>
       </div>
     </div>
 

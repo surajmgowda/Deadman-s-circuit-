@@ -11,9 +11,9 @@ import { SIMON_COLORS, SIMON_HEX, STRIP_COLORS, WIRE_HEX } from "./rules.js";
  * 4: Chapter 4 — Simon Says (Vowel & No-Vowel Matrices)
  * 5: Chapter 5 — Frequency Radio & Thermal Vent
  */
-export function getAllowedSpreads(role, totalPlayers) {
-  // Full book for Solo, 2-player Expert, or Debug
-  if (role === "solo" || totalPlayers <= 2) return [0, 1, 2, 3, 4, 5];
+export function getAllowedSpreads(role, totalPlayers, moleMode = false) {
+  // Full book for Solo, 2-player Expert, or Mole Mode (overlapping pages so Loyal Experts can catch bluffs)
+  if (role === "solo" || totalPlayers <= 2 || moleMode) return [0, 1, 2, 3, 4, 5];
   if (totalPlayers === 3) {
     // 1 Defuser + 2 Experts
     if (role === "expert1") return [0, 1, 2, 5];
@@ -168,18 +168,25 @@ export class BookManual {
     });
   }
 
-  setData(ruleBook, role = "solo", totalPlayers = 1) {
+  setData(ruleBook, role = "solo", totalPlayers = 1, { moleMode = false, isMole = false } = {}) {
     this.ruleBook = ruleBook;
-    this.allowedSpreads = getAllowedSpreads(role, totalPlayers);
+    this.allowedSpreads = getAllowedSpreads(role, totalPlayers, moleMode);
     this.marks.clear();
     this.currentSpread = 0;
 
     this.el.revPill.textContent = ruleBook.revision;
-    const roleLabel =
-      role === "solo" ? "FULL EDITION (SOLO)" :
-      totalPlayers <= 2 ? "FULL EDITION (2P EXPERT)" :
-      `${role.toUpperCase()} (${this.allowedSpreads.length}/6 SECTIONS)`;
-    this.el.rolePill.textContent = roleLabel;
+    if (isMole) {
+      this.el.rolePill.textContent = "🕵️ SECRET MOLE (FULL MANUAL)";
+      this.el.rolePill.classList.add("mole-pill");
+    } else {
+      this.el.rolePill.classList.remove("mole-pill");
+      const roleLabel =
+        role === "solo" ? "FULL EDITION (SOLO)" :
+        moleMode ? `${role.toUpperCase()} · MOLE ACTIVE (FULL)` :
+        totalPlayers <= 2 ? "FULL EDITION (2P EXPERT)" :
+        `${role.toUpperCase()} (${this.allowedSpreads.length}/6 SECTIONS)`;
+      this.el.rolePill.textContent = roleLabel;
+    }
 
     this.el.revPill.classList.remove("stamp-flash");
     void this.el.revPill.offsetWidth;

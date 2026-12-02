@@ -102,6 +102,7 @@ installBtn.addEventListener("click", async () => {
 let profile = loadProfile();
 let activeTab = "solo"; // "solo" | "voice" | "live"
 let selectedDiff = "veteran";
+let selectedMoleMode = false;
 
 // Active Round State
 let gameState = {
@@ -165,6 +166,15 @@ const ui = {
   },
   diffBtns: document.querySelectorAll(".diff-btn"),
   diffDesc: $("diff-desc"),
+  diffSpecGrid: $("diff-spec-grid"),
+  protoBtns: document.querySelectorAll(".proto-btn"),
+  briefingOpenBtn: $("briefing-open-btn"),
+  briefingModal: $("briefing-modal"),
+  briefingCloseBtn: $("briefing-close-btn"),
+  hudAccuseBtn: $("hud-accuse-btn"),
+  accuseModal: $("accuse-modal"),
+  accuseCloseBtn: $("accuse-close-btn"),
+  accuseList: $("accuse-list"),
 
   // Solo controls
   soloStartBtn: $("solo-start-btn"),
@@ -336,19 +346,42 @@ function toggleManualDrawer(forceState = null) {
   SFX.pageFlip();
 }
 
-function showRoleRevealBanner(role, roundNumber, squadRoles, playerNames = null) {
+function renderDifficultySpecs(diffId) {
+  const d = DIFFICULTIES[diffId] || DIFFICULTIES.veteran;
+  if (ui.diffDesc) ui.diffDesc.textContent = d.desc;
+  if (!ui.diffSpecGrid) return;
+  const ventVal = d.hasThermalVent ? `${d.ventIntervalSec}s` : "Off";
+  const hazardVal = d.blackouts ? "Blackouts" : (d.strikeRate[2] > 1.35 ? `${d.strikeRate[2]}× Speed` : "Normal");
+  ui.diffSpecGrid.innerHTML = `
+    <div class="spec-pill"><span>⏱ Timer</span><strong>${formatClock(d.timeSec)}</strong></div>
+    <div class="spec-pill ${d.maxStrikes <= 2 ? "warn" : ""}"><span>✕ Strikes</span><strong>${d.maxStrikes} Max</strong></div>
+    <div class="spec-pill"><span>🧩 Modules</span><strong>${d.modulesCount}</strong></div>
+    <div class="spec-pill ${d.hasThermalVent ? "warn" : ""}"><span>🔥 Vent</span><strong>${ventVal}</strong></div>
+    <div class="spec-pill ${d.blackouts ? "warn" : ""}"><span>⚡ Hazard</span><strong>${hazardVal}</strong></div>
+    <div class="spec-pill gold"><span>★ Win XP</span><strong>+${d.xpWin}</strong></div>
+  `;
+}
+
+function renderProtocolUI() {
+  ui.protoBtns?.forEach(b => b.classList.toggle("active", (b.dataset.mole === "true") === selectedMoleMode));
+}
+
+function showRoleRevealBanner(role, roundNumber, squadRoles, playerNames = null, { moleMode = false, isMole = false } = {}) {
   const isDefuser = role === "defuser" || role === "solo";
   ui.roleRevealTitle.textContent =
+    isMole ? "🕵️ YOU ARE THE MOLE" :
     role === "solo" ? "SOLO OPERATOR" :
     role === "defuser" ? "YOU ARE THE DEFUSER" :
     `YOU ARE ${role.toUpperCase()}`;
-  ui.roleRevealTitle.className = `reveal-title ${isDefuser ? "defuser-col" : "expert-col"}`;
+  ui.roleRevealTitle.className = `reveal-title ${isMole ? "mole-col" : (isDefuser ? "defuser-col" : "expert-col")}`;
   ui.roleRevealSub.textContent =
-    role === "solo"
-      ? `Round #${roundNumber} · Press [M] anytime for Field Binder`
-      : isDefuser
-        ? `Round #${roundNumber} · Inspect all 6 faces & describe hardware to your Experts!`
-        : `Round #${roundNumber} · You are BLIND to the bomb. Guide the Defuser using REV-${gameState.ruleBook.revision.slice(4)}!`;
+    isMole
+      ? `Round #${roundNumber} · Secret Saboteur — cause detonation without getting accused.`
+      : role === "solo"
+        ? `Round #${roundNumber} · Press [M] for Manual`
+        : isDefuser
+          ? (moleMode ? `Round #${roundNumber} · ⚠ Mole Active — use 🎯 Accuse if you spot sabotage.` : `Round #${roundNumber} · Defuse all 5 modules.`)
+          : (moleMode ? `Round #${roundNumber} · ⚠ Mole Active — Full Manual unlocked.` : `Round #${roundNumber} · ${gameState.ruleBook.revision}`);
 
   if (squadRoles && Object.keys(squadRoles).length > 1) {
     ui.roleRevealSquad.innerHTML = Object.entries(squadRoles).map(([id, r]) => {
@@ -380,18 +413,16 @@ function refreshVoicePreview() {
   const roundNum = Math.max(1, parseInt(ui.voiceRoundNum.value, 10) || 1);
 
   if (unique.length < 2) {
-    ui.voiceRolePreview.innerHTML = `<span class="muted">Enter 2–4 comma-separated callsigns to enable automatic random role rotation.</span>`;
+    ui.voiceRolePreview.innerHTML = `<span class="muted">Enter 2–4 player names separated by commas.</span>`;
     return;
   }
 
-  const { roundSeed } = computeVoiceCoopRoles(unique, baseSeed, roundNum);
+  const activeVoiceMole = selectedMoleMode && unique.length >= 3;
+  const { roundSeed } = computeVoiceCoopRoles(unique, baseSeed, roundNum, activeVoiceMole);
   ui.voiceRolePreview.innerHTML = `
     <div class="role-preview-row">
-      <span>Round #${roundNum} Seed: <strong>${roundSeed}</strong></span>
-      <span>Roles: <strong class="defuser-col">🔒 LOCKED RANDOM ROTATION</strong></span>
-    </div>
-    <div class="muted" style="font-size:11px; margin-top:4px;">
-      ${unique.length}P Squad (${unique.join(", ")}) — Every player rotates through Defuser in a random cycle. Roles reveal on deploy and cannot be changed.
+      <span>R#${roundNum} · Seed: <strong>${roundSeed}</strong> · ${unique.length}P</span>
+      <span><strong class="${activeVoiceMole ? "mole-col" : "defuser-col"}">${activeVoiceMole ? "🕵️ MOLE ACTIVE" : "🔒 AUTO-ROTATION"}</strong></span>
     </div>
   `;
 }
@@ -437,7 +468,9 @@ const sbRoom = new SupabaseRoom({
       seed: payload.seed,
       difficulty: payload.difficulty || "veteran",
       squadRoles: payload.roles,
-      playerNames: payload.playerNames
+      playerNames: payload.playerNames,
+      moleMode: Boolean(payload.moleMode),
+      moleId: payload.moleId || null
     });
   },
   onGameEvent: (payload) => {
@@ -459,17 +492,31 @@ const sbRoom = new SupabaseRoom({
         SFX.moduleSolved();
         showToast(`✓ Defuser solved ${payload.data.modId.toUpperCase()} (${gameState.remoteSolvedCount}/5)`);
       }
+    } else if (payload.type === "MOLE_CAUGHT") {
+      gameState.moleCaught = true;
+      SFX.moduleSolved();
+      showToast(`🎯 MOLE EXPOSED: ${payload.data.suspectName} was the Saboteur! (+30s bonus)`);
+      if (gameState.isMole) {
+        ui.expRoleBadge.textContent = "🔒 EXPOSED MOLE";
+        if (voiceComms.joined && !voiceComms.muted) voiceComms.toggleMute();
+      }
+    } else if (payload.type === "MOLE_WRONG") {
+      SFX.strike();
+      showToast(`✕ False accusation! ${payload.data.suspectName} is LOYAL! (+1 Strike)`, true);
     }
   },
   onLobbySettings: (payload) => {
-    if (!payload || !payload.difficulty || !DIFFICULTIES[payload.difficulty]) return;
-    if (selectedDiff !== payload.difficulty) {
+    if (!payload) return;
+    if (payload.difficulty && DIFFICULTIES[payload.difficulty] && selectedDiff !== payload.difficulty) {
       selectedDiff = payload.difficulty;
       ui.diffBtns.forEach(b => b.classList.toggle("active", b.dataset.diff === selectedDiff));
-      ui.diffDesc.textContent = DIFFICULTIES[selectedDiff].desc;
-      if (!sbRoom.isHost) {
-        showToast(`Host set difficulty: ${DIFFICULTIES[selectedDiff].label}`);
-      }
+      renderDifficultySpecs(selectedDiff);
+      if (!sbRoom.isHost) showToast(`Host set difficulty: ${DIFFICULTIES[selectedDiff].label}`);
+    }
+    if (typeof payload.moleMode === "boolean" && selectedMoleMode !== payload.moleMode) {
+      selectedMoleMode = payload.moleMode;
+      renderProtocolUI();
+      if (!sbRoom.isHost) showToast(`Host set mode: ${selectedMoleMode ? "🕵️ MOLE MODE" : "🤝 CO-OP"}`);
     }
   },
   onDefuserDisconnect: (isOffline) => {
@@ -624,7 +671,7 @@ const voiceComms = new VoiceComms(sbRoom, {
 // ===========================================================================
 // ROUND LIFECYCLE (START, TICK, INTERACTIONS, END, NEXT ROUND ROTATION)
 // ===========================================================================
-function startRound({ mode, role, totalPlayers, roundNumber, baseSeed, seed, difficulty, squadRoles = null, playerNames = null }) {
+function startRound({ mode, role, totalPlayers, roundNumber, baseSeed, seed, difficulty, squadRoles = null, playerNames = null, moleMode = false, moleId = null }) {
   clearInterval(tickInterval);
   const diffCfg = DIFFICULTIES[difficulty] || DIFFICULTIES.veteran;
   const ruleBook = generateRuleBook(seed, difficulty);
@@ -653,7 +700,17 @@ function startRound({ mode, role, totalPlayers, roundNumber, baseSeed, seed, dif
     blackoutTimer: diffCfg.blackouts ? (diffCfg.blackoutEverySec || 40) : 9999,
     blackoutRemaining: 0,
     voiceRoster: gameState.voiceRoster,
-    voiceMyName: gameState.voiceMyName
+    voiceMyName: gameState.voiceMyName,
+    squadRoles: squadRoles || {},
+    playerNames: playerNames || {},
+    moleMode: Boolean(moleMode && totalPlayers >= 3 && moleId),
+    moleId: moleId || null,
+    isMole: Boolean(moleMode && moleId && (
+      (mode === "live" && moleId === sbRoom.clientId) ||
+      (mode === "voice" && moleId === gameState.voiceMyName)
+    )),
+    accuseUsed: false,
+    moleCaught: false
   };
 
   // Hide modals & lobby
@@ -672,8 +729,11 @@ function startRound({ mode, role, totalPlayers, roundNumber, baseSeed, seed, dif
     const isLive = mode === "live" && sbRoom.isConnected();
     ui.expVoiceBtn?.classList.toggle("hidden", !isLive);
     ui.expCommsBtn?.classList.toggle("hidden", !isLive);
-    expertBook.setData(ruleBook, role, totalPlayers);
-    ui.expRoleBadge.textContent = `${role.toUpperCase()} · ROUND #${roundNumber}`;
+    expertBook.setData(ruleBook, role, totalPlayers, { moleMode: gameState.moleMode, isMole: gameState.isMole });
+    ui.expRoleBadge.textContent = gameState.isMole
+      ? `🕵️ MOLE (${role.toUpperCase()}) · R#${roundNumber}`
+      : `${role.toUpperCase()} · ROUND #${roundNumber}`;
+    ui.expRoleBadge.classList.toggle("mole-col", gameState.isMole);
     ui.expRevBadge.textContent = `${ruleBook.revision} · ${difficulty.toUpperCase()}`;
     gameState.remoteSolvedCount = 0;
     ui.expSquadInfo.textContent = `SEED: ${seed} · ${totalPlayers}P SQUAD`;
@@ -688,6 +748,8 @@ function startRound({ mode, role, totalPlayers, roundNumber, baseSeed, seed, dif
     ui.hudVoiceBtn?.classList.toggle("hidden", !isLiveHud);
     ui.hudCommsBtn?.classList.toggle("hidden", !isLiveHud);
     ui.hudManualBtn.classList.toggle("hidden", role !== "solo");
+    ui.hudAccuseBtn?.classList.toggle("hidden", !(mode === "live" && role === "defuser" && gameState.moleMode));
+    if (ui.hudAccuseBtn) ui.hudAccuseBtn.disabled = false;
     if (role === "solo") {
       soloBook.setData(ruleBook, "solo", 1);
     }
@@ -708,7 +770,7 @@ function startRound({ mode, role, totalPlayers, roundNumber, baseSeed, seed, dif
     }, 100);
   }
 
-  showRoleRevealBanner(role, roundNumber, squadRoles, playerNames);
+  showRoleRevealBanner(role, roundNumber, squadRoles, playerNames, { moleMode: gameState.moleMode, isMole: gameState.isMole });
 }
 
 function stepSimulation(dt) {
@@ -996,9 +1058,12 @@ function endRound(won, reason, fromRemote = false) {
     if (!gameState.role.startsWith("expert")) scene3d.triggerExplosion();
   }
 
+  ui.accuseModal?.classList.add("hidden");
+  const personalWon = gameState.isMole ? (!won && !gameState.moleCaught) : won;
+
   // Record persistent operator profile XP, Rank & Medals
   const res = recordMissionResult(profile, {
-    won,
+    won: personalWon,
     difficulty: gameState.difficulty,
     timeLeft: gameState.timeLeft,
     strikes: gameState.strikes,
@@ -1011,8 +1076,13 @@ function endRound(won, reason, fromRemote = false) {
   syncLiveProfile();
 
   // Populate Mission Debrief Modal
-  ui.debriefBanner.textContent = won ? "BOMB DEFUSED" : "DETONATION";
-  ui.debriefBanner.className = `debrief-banner ${won ? "win" : "loss"}`;
+  if (gameState.isMole) {
+    ui.debriefBanner.textContent = personalWon ? "🕵️ MOLE VICTORY" : "🕵️ MOLE DEFEATED";
+    ui.debriefBanner.className = `debrief-banner ${personalWon ? "win" : "loss"}`;
+  } else {
+    ui.debriefBanner.textContent = won ? "BOMB DEFUSED" : "DETONATION";
+    ui.debriefBanner.className = `debrief-banner ${won ? "win" : "loss"}`;
+  }
   ui.debriefReason.textContent = reason;
   ui.debriefStats.innerHTML = `
     <div><span>Round</span><strong>#${gameState.roundNumber}</strong></div>
@@ -1022,7 +1092,11 @@ function endRound(won, reason, fromRemote = false) {
     <div><span>Strikes</span><strong>${gameState.strikes}/${gameState.maxStrikes}</strong></div>
     <div><span>XP Earned</span><strong>+${res.xpGain} XP</strong></div>
   `;
+  const moleDisplayName = gameState.moleMode && gameState.moleId
+    ? (gameState.playerNames?.[gameState.moleId] || gameState.moleId)
+    : "";
   ui.debriefRewards.innerHTML = [
+    moleDisplayName ? `<div class="reward-pill crimson">🕵️ SECRET MOLE WAS: ${moleDisplayName}</div>` : "",
     res.rankedUp ? `<div class="reward-pill gold">★ PROMOTED TO ${res.newRank.toUpperCase()}</div>` : "",
     ...res.newMedals.map(m => `<div class="reward-pill emerald">🏅 MEDAL UNLOCKED: ${m.name}</div>`)
   ].join("");
@@ -1160,9 +1234,9 @@ ui.diffBtns.forEach(btn => {
     }
     selectedDiff = btn.dataset.diff;
     ui.diffBtns.forEach(b => b.classList.toggle("active", b.dataset.diff === selectedDiff));
-    ui.diffDesc.textContent = DIFFICULTIES[selectedDiff].desc;
+    renderDifficultySpecs(selectedDiff);
     if (sbRoom.isConnected() && sbRoom.isHost) {
-      sbRoom.hostSyncDifficulty(selectedDiff);
+      sbRoom.hostSyncLobbySettings({ difficulty: selectedDiff, moleMode: selectedMoleMode });
     }
     SFX.click();
   });
@@ -1206,7 +1280,8 @@ ui.voiceStartBtn.addEventListener("click", () => {
   gameState.voiceRoster = unique;
   gameState.voiceMyName = me;
 
-  const { roles, roundSeed } = computeVoiceCoopRoles(unique, baseSeed, roundNum);
+  const activeVoiceMole = selectedMoleMode && unique.length >= 3;
+  const { roles, moleId, roundSeed } = computeVoiceCoopRoles(unique, baseSeed, roundNum, activeVoiceMole);
   startRound({
     mode: "voice",
     role: roles[me] || "expert1",
@@ -1215,7 +1290,9 @@ ui.voiceStartBtn.addEventListener("click", () => {
     baseSeed,
     seed: roundSeed,
     difficulty: selectedDiff,
-    squadRoles: roles
+    squadRoles: roles,
+    moleMode: activeVoiceMole,
+    moleId
   });
 });
 
@@ -1245,6 +1322,7 @@ ui.sbConnectBtn.addEventListener("click", async () => {
     ui.sbCopyInviteBtn.classList.remove("hidden");
     ui.sbCommsBar?.classList.remove("hidden");
     sbRoom.lobbyDifficulty = selectedDiff;
+    sbRoom.lobbyMoleMode = selectedMoleMode;
     showToast(`Joined Room ${sbRoom.roomCode}!`);
   } catch (err) {
     ui.sbStatus.textContent = SUPABASE_CONFIG.url ? "Server Ready · Roles are locked & randomly rotated every round." : "Disconnected";
@@ -1289,7 +1367,7 @@ ui.sbCopyInviteBtn.addEventListener("click", async () => {
 });
 
 ui.sbStartBtn.addEventListener("click", () => {
-  sbRoom.hostStartRound(selectedDiff);
+  sbRoom.hostStartRound(selectedDiff, selectedMoleMode);
 });
 
 // In-Game Controls
@@ -1401,12 +1479,13 @@ ui.debriefLobbyBtn.addEventListener("click", returnToLobby);
 ui.debriefNextRoundBtn.addEventListener("click", () => {
   ui.debriefModal.classList.add("hidden");
   if (gameState.mode === "live") {
-    sbRoom.hostStartRound(gameState.difficulty);
+    sbRoom.hostStartRound(gameState.difficulty, selectedMoleMode);
   } else if (gameState.mode === "voice") {
     const nextRound = gameState.roundNumber + 1;
     ui.voiceRoundNum.value = String(nextRound);
     refreshVoicePreview();
-    const { roles, roundSeed } = computeVoiceCoopRoles(gameState.voiceRoster, gameState.baseSeed, nextRound);
+    const activeNextMole = selectedMoleMode && gameState.voiceRoster.length >= 3;
+    const { roles, moleId: nextMoleId, roundSeed } = computeVoiceCoopRoles(gameState.voiceRoster, gameState.baseSeed, nextRound, activeNextMole);
     startRound({
       mode: "voice",
       role: roles[gameState.voiceMyName] || "expert1",
@@ -1415,7 +1494,9 @@ ui.debriefNextRoundBtn.addEventListener("click", () => {
       baseSeed: gameState.baseSeed,
       seed: roundSeed,
       difficulty: gameState.difficulty,
-      squadRoles: roles
+      squadRoles: roles,
+      moleMode: activeNextMole,
+      moleId: nextMoleId
     });
   } else {
     const nextSeed = randomSeedCode(6);
@@ -1481,6 +1562,71 @@ document.querySelectorAll(".quick-pill").forEach(btn => {
   });
 });
 
+// Squad Mode Toggle (Co-op vs Mole Mode)
+ui.protoBtns?.forEach(btn => {
+  btn.addEventListener("click", () => {
+    if (sbRoom.isConnected() && !sbRoom.isHost) {
+      showToast("Only the room Host can change Squad Mode.", true);
+      return;
+    }
+    selectedMoleMode = btn.dataset.mole === "true";
+    renderProtocolUI();
+    refreshVoicePreview();
+    if (sbRoom.isConnected() && sbRoom.isHost) {
+      sbRoom.hostSyncLobbySettings({ difficulty: selectedDiff, moleMode: selectedMoleMode });
+    }
+    SFX.click();
+  });
+});
+
+// How to Play Modal
+ui.briefingOpenBtn?.addEventListener("click", () => {
+  SFX.click();
+  ui.briefingModal?.classList.remove("hidden");
+});
+ui.briefingCloseBtn?.addEventListener("click", () => ui.briefingModal?.classList.add("hidden"));
+
+// Defuser 1-Time Accuse Mole Modal
+ui.hudAccuseBtn?.addEventListener("click", () => {
+  if (!gameState.active || gameState.role !== "defuser" || !gameState.moleMode || gameState.accuseUsed) return;
+  const suspects = Object.entries(gameState.squadRoles || {})
+    .filter(([, r]) => r.startsWith("expert"))
+    .map(([id, r]) => ({ id, role: r, name: gameState.playerNames?.[id] || id }));
+
+  ui.accuseList.innerHTML = suspects.map(s => `
+    <button type="button" class="accuse-target-btn" data-suspect="${s.id}">
+      <span>${escapeHtml(s.name)} <small class="muted">(${s.role.toUpperCase()})</small></span>
+      <span>🎯 ACCUSE</span>
+    </button>
+  `).join("");
+
+  ui.accuseList.querySelectorAll(".accuse-target-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const suspectId = btn.dataset.suspect;
+      const suspectName = gameState.playerNames?.[suspectId] || suspectId;
+      gameState.accuseUsed = true;
+      ui.hudAccuseBtn.disabled = true;
+      ui.accuseModal.classList.add("hidden");
+
+      if (suspectId === gameState.moleId) {
+        gameState.moleCaught = true;
+        gameState.timeLeft += 30;
+        SFX.moduleSolved();
+        updateDefuserHud();
+        showToast(`🎯 MOLE EXPOSED: ${suspectName} was the Saboteur! (+30s bonus)`);
+        sbRoom.broadcastGameEvent("MOLE_CAUGHT", { suspectId, suspectName });
+      } else {
+        sbRoom.broadcastGameEvent("MOLE_WRONG", { suspectId, suspectName });
+        registerStrike(`False Mole accusation (${suspectName} is LOYAL)`);
+      }
+    });
+  });
+
+  SFX.click();
+  ui.accuseModal.classList.remove("hidden");
+});
+ui.accuseCloseBtn?.addEventListener("click", () => ui.accuseModal?.classList.add("hidden"));
+
 function returnToLobby() {
   gameState.active = false;
   sbRoom.clearActiveRound();
@@ -1538,7 +1684,8 @@ function init() {
   refreshProfileChip();
   ui.voiceSeed.value = randomSeedCode(6);
   ui.voiceRosterInput.value = `${profile.callsign}, VIPER, GHOST`;
-  ui.diffDesc.textContent = DIFFICULTIES[selectedDiff].desc;
+  renderDifficultySpecs(selectedDiff);
+  renderProtocolUI();
   refreshVoicePreview();
 
   // Hydrate Supabase config (config.js takes priority, fallback to localStorage)
