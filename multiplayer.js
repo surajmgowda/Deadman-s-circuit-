@@ -223,7 +223,9 @@ export class SupabaseRoom {
       .on("broadcast", { event: "GAME_EVENT" }, ({ payload }) => this._onGameEvent(payload))
       .on("broadcast", { event: "REQUEST_SYNC" }, ({ payload }) => this._onRequestSync(payload))
       .on("broadcast", { event: "STATE_SYNC" }, ({ payload }) => this._onStateSync(payload))
-      .on("broadcast", { event: "LOBBY_SETTINGS" }, ({ payload }) => this._onLobbySettings(payload));
+      .on("broadcast", { event: "LOBBY_SETTINGS" }, ({ payload }) => this._onLobbySettings(payload))
+      .on("broadcast", { event: "VOICE_SIGNAL" }, ({ payload }) => this._onVoiceSignal(payload))
+      .on("broadcast", { event: "CHAT_MSG" }, ({ payload }) => this._onChatMsg(payload));
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -327,6 +329,33 @@ export class SupabaseRoom {
   send(event, payload) {
     if (!this.channel || !this._connected) return;
     this.channel.send({ type: "broadcast", event, payload }).catch(() => {});
+  }
+
+  sendVoiceSignal(signal) {
+    if (!this._connected) return;
+    this.send("VOICE_SIGNAL", { from: this.clientId, ...signal });
+  }
+
+  _onVoiceSignal(payload) {
+    if (!payload || payload.from === this.clientId) return;
+    if (this.cb.onVoiceSignal) this.cb.onVoiceSignal(payload);
+  }
+
+  sendChatMessage(text) {
+    const clean = String(text || "").trim().slice(0, 140);
+    if (!clean || !this._connected) return;
+    this.send("CHAT_MSG", {
+      id: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      from: this.clientId,
+      callsign: this.callsign,
+      text: clean,
+      ts: Date.now()
+    });
+  }
+
+  _onChatMsg(payload) {
+    if (!payload || !payload.text) return;
+    if (this.cb.onChatMessage) this.cb.onChatMessage(payload);
   }
 
   hostSyncDifficulty(difficulty) {

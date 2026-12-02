@@ -26,6 +26,7 @@ import {
 } from "./profile.js";
 import { BookManual } from "./book.js";
 import { SupabaseRoom, computeVoiceCoopRoles } from "./multiplayer.js";
+import { VoiceComms } from "./comms.js";
 import { BombScene3D, getLogicalPointer } from "./scene3d.js";
 
 // ===========================================================================
@@ -224,6 +225,25 @@ const ui = {
   profAvatarUploadBtn: $("prof-avatar-upload-btn"),
   profAvatarClearBtn: $("prof-avatar-clear-btn"),
   sbEditProfileBtn: $("sb-edit-profile-btn"),
+  sbCommsBar: $("sb-comms-bar"),
+  lobbyVoiceBtn: $("lobby-voice-btn"),
+  lobbyMuteBtn: $("lobby-mute-btn"),
+  lobbyCommsBtn: $("lobby-comms-btn"),
+  lobbyUnreadDot: $("lobby-unread-dot"),
+  hudVoiceBtn: $("hud-voice-btn"),
+  hudCommsBtn: $("hud-comms-btn"),
+  hudUnreadDot: $("hud-unread-dot"),
+  expVoiceBtn: $("exp-voice-btn"),
+  expCommsBtn: $("exp-comms-btn"),
+  expUnreadDot: $("exp-unread-dot"),
+  commsDrawer: $("comms-drawer"),
+  commsCloseBtn: $("comms-close-btn"),
+  commsVoiceToggle: $("comms-voice-toggle"),
+  commsMuteToggle: $("comms-mute-toggle"),
+  commsVoiceStatus: $("comms-voice-status"),
+  commsFeed: $("comms-feed"),
+  commsInput: $("comms-input"),
+  commsSendBtn: $("comms-send-btn"),
 
   setupModal: $("setup-modal"),
   setupSkipBtn: $("setup-skip-btn"),
@@ -381,6 +401,7 @@ function refreshVoicePreview() {
 // ===========================================================================
 const sbRoom = new SupabaseRoom({
   onPlayersChange: (players, isHost) => {
+    if (typeof voiceComms !== "undefined") voiceComms.syncPlayers(players);
     ui.sbPlayersList.innerHTML = players.map((p, idx) => {
       const st = p.stats || {};
       const rankTxt = st.rank ? `${st.insignia || "I"} · ${st.rank}` : "I · Recruit";
@@ -499,6 +520,104 @@ const sbRoom = new SupabaseRoom({
       updateExpertHud(gameState.strikes, gameState.maxStrikes, gameState.remoteSolvedCount);
     }
   },
+  onVoiceSignal: (payload) => {
+    if (voiceComms) voiceComms.handleSignal(payload);
+  },
+  onChatMessage: (msg) => appendCommsMessage(msg),
+  onError: (msg) => showToast(msg, true)
+});
+
+let commsMessages = [];
+let commsUnread = false;
+
+function setUnreadDots(show) {
+  commsUnread = show;
+  ui.lobbyUnreadDot?.classList.toggle("hidden", !show);
+  ui.hudUnreadDot?.classList.toggle("hidden", !show);
+  ui.expUnreadDot?.classList.toggle("hidden", !show);
+}
+
+function toggleCommsDrawer(forceState = null) {
+  if (!sbRoom.isConnected()) {
+    showToast("Join a Supabase Live room to use Squad Comms.", true);
+    return;
+  }
+  const open = forceState === null ? ui.commsDrawer.classList.contains("hidden") : forceState;
+  ui.commsDrawer.classList.toggle("hidden", !open);
+  if (open) {
+    setUnreadDots(false);
+    ui.commsFeed.scrollTop = ui.commsFeed.scrollHeight;
+  }
+  SFX.click();
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function appendCommsMessage(msg) {
+  commsMessages.push(msg);
+  if (commsMessages.length > 40) commsMessages.shift();
+  const isSelf = msg.from === sbRoom.clientId;
+  const d = new Date(msg.ts || Date.now());
+  const timeStr = `${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+
+  ui.commsFeed.innerHTML = commsMessages.map(m => {
+    const mine = m.from === sbRoom.clientId;
+    const md = new Date(m.ts || Date.now());
+    const ts = `${String(md.getMinutes()).padStart(2, "0")}:${String(md.getSeconds()).padStart(2, "0")}`;
+    return `<div class="comms-msg ${mine ? "self" : ""}">
+      <div class="comms-msg-meta"><strong>${escapeHtml(m.callsign || "OP")}</strong><span>${ts}</span></div>
+      <div>${escapeHtml(m.text)}</div>
+    </div>`;
+  }).join("");
+  ui.commsFeed.scrollTop = ui.commsFeed.scrollHeight;
+
+  if (!isSelf) {
+    SFX.click();
+    if (ui.commsDrawer.classList.contains("hidden")) {
+      setUnreadDots(true);
+      showToast(`💬 ${msg.callsign}: ${msg.text}`);
+    }
+  }
+}
+
+const voiceComms = new VoiceComms(sbRoom, {
+  onStateChange: ({ joined, muted, peerCount, speaking }) => {
+    const updateVoiceBtn = (btn, compact = false) => {
+      if (!btn) return;
+      btn.classList.toggle("voice-live-btn", joined && !muted);
+      btn.classList.toggle("voice-muted-btn", joined && muted);
+      btn.classList.toggle("voice-speaking", joined && !muted && speaking);
+      if (compact) {
+        btn.textContent = !joined ? "🎤 Voice" : (muted ? "🔇 Muted" : "🎤 Live");
+      } else {
+        btn.textContent = !joined ? "🎤 Join Voice" : "📞 Leave Voice";
+      }
+    };
+    updateVoiceBtn(ui.lobbyVoiceBtn, false);
+    updateVoiceBtn(ui.commsVoiceToggle, false);
+    updateVoiceBtn(ui.hudVoiceBtn, true);
+    updateVoiceBtn(ui.expVoiceBtn, true);
+
+    [ui.lobbyMuteBtn, ui.commsMuteToggle].forEach(b => {
+      if (!b) return;
+      b.classList.toggle("hidden", !joined);
+      b.classList.toggle("voice-muted-btn", muted);
+      b.classList.toggle("voice-live-btn", !muted);
+      b.textContent = muted ? "🔇 Muted" : "🔊 Mic ON";
+    });
+
+    if (ui.commsVoiceStatus) {
+      ui.commsVoiceStatus.textContent = !joined
+        ? "Voice Off"
+        : (muted ? `Muted · ${peerCount} peer${peerCount === 1 ? "" : "s"}` : `Live Audio · ${peerCount} peer${peerCount === 1 ? "" : "s"}`);
+    }
+  },
   onError: (msg) => showToast(msg, true)
 });
 
@@ -550,6 +669,9 @@ function startRound({ mode, role, totalPlayers, roundNumber, baseSeed, seed, dif
     // Blind Expert View — 2-Page Open Book Manual ONLY
     ui.hudLayer.classList.add("hidden");
     ui.expertLayer.classList.remove("hidden");
+    const isLive = mode === "live" && sbRoom.isConnected();
+    ui.expVoiceBtn?.classList.toggle("hidden", !isLive);
+    ui.expCommsBtn?.classList.toggle("hidden", !isLive);
     expertBook.setData(ruleBook, role, totalPlayers);
     ui.expRoleBadge.textContent = `${role.toUpperCase()} · ROUND #${roundNumber}`;
     ui.expRevBadge.textContent = `${ruleBook.revision} · ${difficulty.toUpperCase()}`;
@@ -562,6 +684,9 @@ function startRound({ mode, role, totalPlayers, roundNumber, baseSeed, seed, dif
     // Defuser or Solo Practice View — Live 3D PBR Bomb
     ui.expertLayer.classList.add("hidden");
     ui.hudLayer.classList.remove("hidden");
+    const isLiveHud = mode === "live" && sbRoom.isConnected();
+    ui.hudVoiceBtn?.classList.toggle("hidden", !isLiveHud);
+    ui.hudCommsBtn?.classList.toggle("hidden", !isLiveHud);
     ui.hudManualBtn.classList.toggle("hidden", role !== "solo");
     if (role === "solo") {
       soloBook.setData(ruleBook, "solo", 1);
@@ -1118,6 +1243,7 @@ ui.sbConnectBtn.addEventListener("click", async () => {
     ui.sbConnectBtn.classList.add("hidden");
     ui.sbDisconnectBtn.classList.remove("hidden");
     ui.sbCopyInviteBtn.classList.remove("hidden");
+    ui.sbCommsBar?.classList.remove("hidden");
     sbRoom.lobbyDifficulty = selectedDiff;
     showToast(`Joined Room ${sbRoom.roomCode}!`);
   } catch (err) {
@@ -1127,6 +1253,11 @@ ui.sbConnectBtn.addEventListener("click", async () => {
 });
 
 ui.sbDisconnectBtn.addEventListener("click", async () => {
+  voiceComms.leave();
+  commsMessages = [];
+  setUnreadDots(false);
+  ui.commsDrawer?.classList.add("hidden");
+  ui.sbCommsBar?.classList.add("hidden");
   await sbRoom.disconnect();
   ui.sbConnectBtn.classList.remove("hidden");
   ui.sbDisconnectBtn.classList.add("hidden");
@@ -1298,6 +1429,56 @@ ui.debriefNextRoundBtn.addEventListener("click", () => {
       difficulty: gameState.difficulty
     });
   }
+});
+
+// Tactical Comms & WebRTC Voice Chat Wiring
+async function handleLobbyVoiceToggle() {
+  if (voiceComms.joined) {
+    voiceComms.leave();
+    showToast("Left Voice Chat.");
+  } else {
+    const ok = await voiceComms.join();
+    if (ok) showToast("🎤 Voice Chat connected!");
+  }
+}
+
+async function handleInGameVoiceClick() {
+  if (!voiceComms.joined) {
+    const ok = await voiceComms.join();
+    if (ok) showToast("🎤 Voice Chat connected!");
+  } else {
+    const muted = voiceComms.toggleMute();
+    showToast(muted ? "🔇 Microphone muted" : "🔊 Microphone live");
+  }
+}
+
+ui.lobbyVoiceBtn?.addEventListener("click", handleLobbyVoiceToggle);
+ui.commsVoiceToggle?.addEventListener("click", handleLobbyVoiceToggle);
+ui.lobbyMuteBtn?.addEventListener("click", () => voiceComms.toggleMute());
+ui.commsMuteToggle?.addEventListener("click", () => voiceComms.toggleMute());
+ui.hudVoiceBtn?.addEventListener("click", handleInGameVoiceClick);
+ui.expVoiceBtn?.addEventListener("click", handleInGameVoiceClick);
+
+ui.lobbyCommsBtn?.addEventListener("click", () => toggleCommsDrawer());
+ui.hudCommsBtn?.addEventListener("click", () => toggleCommsDrawer());
+ui.expCommsBtn?.addEventListener("click", () => toggleCommsDrawer());
+ui.commsCloseBtn?.addEventListener("click", () => toggleCommsDrawer(false));
+
+function sendCommsFromInput() {
+  const txt = ui.commsInput.value.trim();
+  if (!txt) return;
+  sbRoom.sendChatMessage(txt);
+  ui.commsInput.value = "";
+}
+ui.commsSendBtn?.addEventListener("click", sendCommsFromInput);
+ui.commsInput?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") sendCommsFromInput();
+});
+document.querySelectorAll(".quick-pill").forEach(btn => {
+  btn.addEventListener("click", () => {
+    sbRoom.sendChatMessage(btn.dataset.msg);
+    SFX.click();
+  });
 });
 
 function returnToLobby() {

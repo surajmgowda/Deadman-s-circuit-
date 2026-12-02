@@ -112,6 +112,11 @@
               <button type="button" id="sb-disconnect-btn" class="btn danger small hidden" style="margin-top:14px;">Leave</button>
               <button type="button" id="sb-edit-profile-btn" class="btn small" style="margin-top:14px;" title="Edit Name &amp; Avatar">✏ Profile</button>
             </div>
+            <div id="sb-comms-bar" class="inline-row hidden" style="align-items:center;">
+              <button type="button" id="lobby-voice-btn" class="btn small">🎤 Join Voice</button>
+              <button type="button" id="lobby-mute-btn" class="btn small hidden">🔊 Mic ON</button>
+              <button type="button" id="lobby-comms-btn" class="btn small">💬 Comms <span id="lobby-unread-dot" class="unread-dot hidden"></span></button>
+            </div>
             <div id="sb-status" class="muted">Server Ready · Roles are locked &amp; randomly rotated every round (no manual switching).</div>
             <div id="sb-players-list" class="sb-players"><div class="muted">Not connected to a room.</div></div>
             <button type="button" id="sb-start-btn" class="btn primary" disabled>Deploy Round (Locked Random Rotation)</button>
@@ -159,6 +164,8 @@
 
         <div style="display:flex; gap:6px; align-items:center;">
           <span id="hud-vent-warn" class="vent-warn-pill hidden">⚠ BACK VENT</span>
+          <button type="button" id="hud-voice-btn" class="btn small hidden" title="Toggle Voice / Mute">🎤 Voice</button>
+          <button type="button" id="hud-comms-btn" class="btn small hidden" title="Squad Comms">💬 <span id="hud-unread-dot" class="unread-dot hidden"></span></button>
           <button type="button" id="hud-manual-btn" class="btn small primary">📖 Manual [M]</button>
           <button type="button" id="hud-abort-btn" class="btn small danger">Abort</button>
         </div>
@@ -198,7 +205,11 @@
           <span>|</span>
           <span id="exp-squad-info" class="muted">SEED</span>
         </div>
-        <button type="button" id="exp-abort-btn" class="btn small danger">Leave Round</button>
+        <div style="display:flex; gap:5px; align-items:center;">
+          <button type="button" id="exp-voice-btn" class="btn small hidden" title="Toggle Voice / Mute">🎤 Voice</button>
+          <button type="button" id="exp-comms-btn" class="btn small hidden" title="Squad Comms">💬 <span id="exp-unread-dot" class="unread-dot hidden"></span></button>
+          <button type="button" id="exp-abort-btn" class="btn small danger">Leave Round</button>
+        </div>
       </div>
       <div id="expert-book-mount"></div>
     </div>
@@ -296,6 +307,35 @@
       <div id="role-reveal-title" class="reveal-title">YOU ARE THE DEFUSER</div>
       <div id="role-reveal-sub" class="reveal-sub"></div>
       <div id="role-reveal-squad" class="reveal-squad"></div>
+    </div>
+
+    <!-- ===================================================================
+         TACTICAL COMMS DRAWER (WEBRTC VOICE + QUICK TEXT CHAT)
+         =================================================================== -->
+    <div id="comms-drawer" class="hidden">
+      <div class="comms-head">
+        <strong>📻 SQUAD COMMS</strong>
+        <button type="button" id="comms-close-btn" class="btn small">✕</button>
+      </div>
+      <div class="comms-voice-strip">
+        <button type="button" id="comms-voice-toggle" class="btn small primary">🎤 Join Voice</button>
+        <button type="button" id="comms-mute-toggle" class="btn small hidden">🔊 Mic ON</button>
+        <span id="comms-voice-status" class="muted">Voice Off</span>
+      </div>
+      <div class="comms-quick-row">
+        <button type="button" class="quick-pill" data-msg="🔋 Edgework?">🔋 Edgework?</button>
+        <button type="button" class="quick-pill" data-msg="⚠ Vent Active!">⚠ Vent!</button>
+        <button type="button" class="quick-pill" data-msg="✂ Ready to Cut">✂ Ready</button>
+        <button type="button" class="quick-pill" data-msg="⏱ Hurry!">⏱ Hurry!</button>
+        <button type="button" class="quick-pill" data-msg="✓ Roger">✓ Roger</button>
+      </div>
+      <div id="comms-feed" class="comms-feed">
+        <div class="muted" style="font-size:0.7rem;">Connected to room radio. Use mic or quick callouts.</div>
+      </div>
+      <div class="comms-input-row">
+        <input type="text" id="comms-input" maxlength="140" placeholder="Type message..." />
+        <button type="button" id="comms-send-btn" class="btn small primary">Send</button>
+      </div>
     </div>
 
     <!-- TOAST -->
