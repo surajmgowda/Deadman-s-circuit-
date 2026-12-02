@@ -1125,3 +1125,118 @@ input:focus, select:focus { border-color: var(--accent); }
   width: 100%;
   height: 100%;
 }
+
+/* =========================================================================
+   v8.5.1 FIELD MANUAL SCROLLING, ANTI-CROP & MOBILE LANDSCAPE FIT FIX
+   ========================================================================= */
+.book-shell {
+  min-height: 0;
+  overflow: hidden;
+}
+.book-desk {
+  overflow: hidden;
+}
+.book-binding {
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+}
+.book-cover-edge {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.book-pages-stack {
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  grid-template-rows: minmax(0, 1fr);
+}
+.book-page {
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding-bottom: 44px;
+}
+.book-tabs {
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  justify-content: space-evenly;
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse), (max-height: 560px) {
+  .expert-header {
+    padding: max(6px, env(safe-area-inset-top, 0px)) var(--side-pad-r) 4px var(--side-pad-l);
+    font-size: 0.68rem;
+    gap: 6px;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+  .expert-header .hud-pill-group {
+    padding: 2px 8px;
+    gap: 6px;
+    font-size: 0.66rem;
+    white-space: nowrap;
+  }
+  .book-topbar {
+    padding: 3px var(--side-pad-r) 3px var(--side-pad-l);
+    gap: 6px;
+  }
+  .book-title-mini {
+    font-size: 0.64rem;
+  }
+  .book-rev-pill, .book-role-pill {
+    font-size: 0.64rem;
+    padding: 1px 6px;
+  }
+  .book-tool-btn {
+    font-size: 0.65rem;
+    padding: 3px 7px;
+  }
+  .book-desk {
+    padding: 4px var(--side-pad-r) 4px var(--side-pad-l);
+  }
+  .book-cover-edge {
+    border-width: 3px;
+    padding: 4px 5px;
+  }
+  .book-page {
+    padding: 7px 10px 38px;
+    font-size: 0.68rem;
+    line-height: 1.28;
+  }
+  .book-left { padding-right: 14px; }
+  .book-right { padding-left: 14px; }
+  .book-page h2 { margin: 4px 0 2px; font-size: 0.96rem; }
+  .book-page h3 { margin: 2px 0 4px; font-size: 0.76rem; }
+  .stamp-box { margin: 4px auto; padding: 2px 8px; font-size: 0.66rem; }
+  .cover-rev-box { margin: 6px auto 4px; padding: 5px 10px; }
+  .cover-rev-box strong { font-size: 1.05rem; }
+  .page-curl {
+    bottom: 6px;
+    width: 26px;
+    height: 26px;
+    font-size: 0.68rem;
+  }
+  .book-tabs {
+    gap: 2px;
+  }
+  .book-tab {
+    padding: 4px 5px;
+    font-size: 0.58rem;
+    min-width: 52px;
+  }
+  .face-dock {
+    padding: 3px 6px;
+    gap: 4px;
+  }
+  .face-btn {
+    padding: 4px 7px;
+    font-size: 0.66rem;
+  }
+}
