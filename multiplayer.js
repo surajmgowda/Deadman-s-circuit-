@@ -1,39 +1,94 @@
 import { fnv1a, mulberry32, shuffle, randomSeedCode } from "./rules.js";
 
 /**
- * Deterministic & Fair Automatic Role Rotation Engine
+ * Locked Random Round-Robin Role Rotation Engine
  *
- * Ensures:
- *  - Roles are assigned randomly among all active players (2..4).
- *  - Nobody is assigned Defuser twice in a row when 2+ players are present.
- *  - Works identically in both Voice Co-op (deterministic from squad roster + seed + round)
- *    and Supabase Live (host-authoritative with lastDefuserId history).
+ * Strictly enforces:
+ *  - Neither players nor the host can choose, swap, or override roles.
+ *  - Roles are randomly assigned in a full-cycle bag rotation: every player in
+ *    the squad (2–4) serves as Defuser exactly once per randomized cycle before
+ *    anyone repeats as Defuser.
+ *  - Across cycle boundaries, the first Defuser of the new cycle is never the
+ *    last Defuser of the previous cycle (zero back-to-back Defuser).
+ *  - Remaining players are randomly shuffled across expert1, expert2, expert3.
  */
-export function assignRoundRoles(playerIds, { seed = "DEMO01", roundNumber = 1, lastDefuserId = null } = {}) {
+export function buildShuffledCycle(playerIds, seedTag, lastDefuserId = null) {
   const uniqueIds = Array.from(new Set(playerIds)).sort();
-  if (uniqueIds.length === 0) return {};
-  if (uniqueIds.length === 1) return { [uniqueIds[0]]: "solo" };
+  if (uniqueIds.length <= 1) return uniqueIds.slice();
+  const rng = mulberry32(fnv1a(`CYCLE::${seedTag}::${uniqueIds.join(",")}`));
+  const cycle = shuffle(rng, uniqueIds);
+  if (lastDefuserId && cycle.length > 1 && cycle[0] === lastDefuserId) {
+    const swapIdx = 1 + Math.floor(rng() * (cycle.length - 1));
+    [cycle[0], cycle[swapIdx]] = [cycle[swapIdx], cycle[0]];
+  }
+  return cycle;
+}
 
-  const rng = mulberry32(fnv1a(`ROLES::${seed}::R${roundNumber}::${uniqueIds.join(",")}`));
+/**
+ * Advances the locked rotation queue by one round and returns:
+ *  { roles, defuserId, nextQueue, nextCyclePlayed }
+ */
+export function assignRoundRoles(playerIds, {
+  seed = "DEMO01",
+  roundNumber = 1,
+  lastDefuserId = null,
+  rotationQueue = [],
+  cyclePlayed = []
+} = {}) {
+  const uniqueIds = Array.from(new Set(playerIds)).sort();
+  if (uniqueIds.length === 0) return { roles: {}, defuserId: null, nextQueue: [], nextCyclePlayed: [] };
+  if (uniqueIds.length === 1) return { roles: { [uniqueIds[0]]: "solo" }, defuserId: uniqueIds[0], nextQueue: [], nextCyclePlayed: [] };
 
-  // Pick Defuser randomly, avoiding lastDefuserId whenever 2+ players exist
-  let candidates = uniqueIds.filter(id => id !== lastDefuserId);
-  if (candidates.length === 0) candidates = uniqueIds.slice();
-  const defuserId = candidates[Math.floor(rng() * candidates.length)];
+  // Keep only active players still in the squad
+  let queue = Array.isArray(rotationQueue)
+    ? rotationQueue.filter(id => uniqueIds.includes(id))
+    : [];
+  let played = Array.isArray(cyclePlayed)
+    ? cyclePlayed.filter(id => uniqueIds.includes(id))
+    : [];
 
-  // Shuffle remaining players across expert1, expert2, expert3
-  const others = shuffle(rng, uniqueIds.filter(id => id !== defuserId));
-  const map = { [defuserId]: "defuser" };
-  others.forEach((pid, idx) => {
-    map[pid] = `expert${idx + 1}`;
+  // Refill with a freshly shuffled full-squad cycle when empty
+  if (queue.length === 0) {
+    queue = buildShuffledCycle(uniqueIds, `${seed}::R${roundNumber}`, lastDefuserId);
+    played = [];
+  } else {
+    // Only weave truly newly joined players (neither queued nor already Defuser this cycle)
+    const playedSet = new Set(played);
+    const newlyJoined = uniqueIds.filter(id => !queue.includes(id) && !playedSet.has(id) && id !== lastDefuserId);
+    if (newlyJoined.length > 0) {
+      const joinRng = mulberry32(fnv1a(`JOIN::${seed}::R${roundNumber}::${newlyJoined.join(",")}`));
+      for (const m of newlyJoined) {
+        const pos = Math.floor(joinRng() * (queue.length + 1));
+        queue.splice(pos, 0, m);
+      }
+    }
+    // Guard against back-to-back Defuser if roster shrank
+    if (lastDefuserId && queue.length > 1 && queue[0] === lastDefuserId) {
+      const altIdx = queue.findIndex(id => id !== lastDefuserId);
+      if (altIdx > 0) [queue[0], queue[altIdx]] = [queue[altIdx], queue[0]];
+    }
+  }
+
+  const defuserId = queue[0];
+  const nextQueue = queue.slice(1);
+  const nextCyclePlayed = nextQueue.length === 0 ? [] : [...played, defuserId];
+
+  // Randomly shuffle all remaining players across expert1, expert2, expert3
+  const expRng = mulberry32(fnv1a(`EXPERTS::${seed}::R${roundNumber}::${defuserId}::${uniqueIds.join(",")}`));
+  const others = shuffle(expRng, uniqueIds.filter(id => id !== defuserId));
+  const roles = Object.freeze({
+    [defuserId]: "defuser",
+    ...Object.fromEntries(others.map((pid, idx) => [pid, `expert${idx + 1}`]))
   });
-  return map;
+
+  return { roles, defuserId, nextQueue, nextCyclePlayed };
 }
 
 /**
  * Voice Co-op Role Helper:
- * Given a sorted comma/array squad roster (2–4 callsigns), computes who gets what
- * role across round 1..N while guaranteeing no back-to-back Defuser!
+ * Given a squad roster (2–4 callsigns), baseSeed, and roundNumber, deterministically
+ * steps through full randomized rotation cycles so every player gets Defuser once
+ * per cycle with zero back-to-back repeats.
  */
 export function computeVoiceCoopRoles(rosterNames, baseSeed, roundNumber) {
   const clean = Array.from(new Set(
@@ -41,18 +96,31 @@ export function computeVoiceCoopRoles(rosterNames, baseSeed, roundNumber) {
   )).sort();
   if (clean.length <= 1) return { roles: {}, roundSeed: baseSeed, roster: clean };
 
-  let lastDefuser = null;
+  let lastDefuserId = null;
+  let queue = [];
+  let cyclePlayed = [];
   let roles = {};
-  for (let r = 1; r <= Math.max(1, roundNumber); r++) {
-    roles = assignRoundRoles(clean, { seed: baseSeed, roundNumber: r, lastDefuserId: lastDefuser });
-    lastDefuser = Object.keys(roles).find(k => roles[k] === "defuser") || null;
+  const targetRound = Math.max(1, roundNumber);
+
+  for (let r = 1; r <= targetRound; r++) {
+    const step = assignRoundRoles(clean, {
+      seed: baseSeed,
+      roundNumber: r,
+      lastDefuserId,
+      rotationQueue: queue,
+      cyclePlayed
+    });
+    roles = step.roles;
+    lastDefuserId = step.defuserId;
+    queue = step.nextQueue;
+    cyclePlayed = step.nextCyclePlayed;
   }
 
   // Derive a fresh per-round bomb seed deterministically from baseSeed + roundNumber
-  const rRng = mulberry32(fnv1a(`VOICE_SEED::${baseSeed}::R${roundNumber}`));
+  const rRng = mulberry32(fnv1a(`VOICE_SEED::${baseSeed}::R${targetRound}`));
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let roundSeed = baseSeed;
-  if (roundNumber > 1) {
+  if (targetRound > 1) {
     roundSeed = "";
     for (let i = 0; i < 6; i++) roundSeed += chars[Math.floor(rRng() * chars.length)];
   }
@@ -61,11 +129,11 @@ export function computeVoiceCoopRoles(rosterNames, baseSeed, roundNumber) {
 
 /**
  * Supabase Realtime Manager (Broadcast + Presence)
- * Bug-audited for v8:
- *  - Deterministic host election (lowest clientId in presence) prevents dual-host race.
- *  - Clean removeChannel/unsubscribe before joining a new room prevents duplicate listeners.
- *  - Monotonic roundId ignores stale broadcast packets after rematch/round reset.
- *  - Automatic role rotation tracked via lastDefuserId across rounds.
+ * Features:
+ *  - Deterministic host election (earliest joinedAt, tie-broken by clientId).
+ *  - Locked random round-robin role rotation: neither players nor host can change roles.
+ *  - Rotation queue & cycle history are synced across all clients so host migration
+ *    preserves the exact rotation cycle without repeats.
  */
 export class SupabaseRoom {
   constructor(callbacks = {}) {
@@ -75,13 +143,20 @@ export class SupabaseRoom {
     this.roomCode = "";
     this.clientId = `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     this.callsign = "OPERATOR";
-    this.patchId = "crosshair";
+    this.patchId = "op_eod";
+    this.avatarData = "";
+    this.stats = null;
+    this.joinedAt = 0;
     this.players = []; // [{ clientId, callsign, patchId, joinedAt }]
     this.isHost = false;
     this.roundNumber = 0;
     this.lastDefuserId = null;
+    this.rotationQueue = [];
+    this.cyclePlayed = [];
     this.activeRoundId = null;
-    this.currentRoles = {};
+    this.currentRoles = Object.freeze({});
+    this.lobbyDifficulty = "veteran";
+    this._defuserOfflineNotified = false;
     this._connected = false;
     this._syncTimer = null;
   }
@@ -90,18 +165,43 @@ export class SupabaseRoom {
     return this._connected && !!this.channel;
   }
 
-  async connect({ url, anonKey, roomCode, callsign, patchId }) {
+  async updatePresence({ callsign, patchId, avatarData = "", stats = null } = {}) {
+    if (callsign) this.callsign = String(callsign).trim().slice(0, 16);
+    if (patchId) this.patchId = patchId;
+    if (typeof avatarData === "string") {
+      this.avatarData = avatarData.length <= 28000 ? avatarData : "";
+    }
+    if (stats) this.stats = stats;
+    if (!this.isConnected()) return;
+    try {
+      await this.channel.track({
+        clientId: this.clientId,
+        callsign: this.callsign,
+        patchId: this.patchId,
+        avatarData: this.avatarData,
+        stats: this.stats,
+        joinedAt: this.joinedAt || Date.now()
+      });
+    } catch {
+      // ignore transient presence update errors
+    }
+  }
+
+  async connect({ url, anonKey, roomCode, callsign, patchId, avatarData = "", stats = null }) {
     if (!window.supabase || !window.supabase.createClient) {
       throw new Error("Supabase SDK failed to load. Check internet connection.");
     }
     if (!url || !anonKey) {
-      throw new Error("Enter a valid Supabase Project URL and Anon Key.");
+      throw new Error("Enter a valid Supabase Project URL and Publishable/Anon Key.");
     }
 
     await this.disconnect();
 
     this.callsign = (callsign || "OPERATOR").trim().slice(0, 16);
-    this.patchId = patchId || "crosshair";
+    this.patchId = patchId || "op_eod";
+    this.avatarData = (typeof avatarData === "string" && avatarData.length <= 28000) ? avatarData : "";
+    this.stats = stats || null;
+    this.joinedAt = Date.now();
     this.roomCode = (roomCode || randomSeedCode(5)).trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (!this.roomCode) this.roomCode = randomSeedCode(5);
 
@@ -122,14 +222,15 @@ export class SupabaseRoom {
       .on("broadcast", { event: "ROUND_START" }, ({ payload }) => this._onRoundStart(payload))
       .on("broadcast", { event: "GAME_EVENT" }, ({ payload }) => this._onGameEvent(payload))
       .on("broadcast", { event: "REQUEST_SYNC" }, ({ payload }) => this._onRequestSync(payload))
-      .on("broadcast", { event: "STATE_SYNC" }, ({ payload }) => this._onStateSync(payload));
+      .on("broadcast", { event: "STATE_SYNC" }, ({ payload }) => this._onStateSync(payload))
+      .on("broadcast", { event: "LOBBY_SETTINGS" }, ({ payload }) => this._onLobbySettings(payload));
 
     return new Promise((resolve, reject) => {
       let settled = false;
       const timeout = setTimeout(() => {
         if (!settled) {
           settled = true;
-          reject(new Error("Connection timed out. Verify Supabase URL & Anon Key."));
+          reject(new Error("Connection timed out. Verify Supabase URL & Key."));
         }
       }, 10000);
 
@@ -142,9 +243,10 @@ export class SupabaseRoom {
             clientId: this.clientId,
             callsign: this.callsign,
             patchId: this.patchId,
-            joinedAt: Date.now()
+            avatarData: this.avatarData,
+            stats: this.stats,
+            joinedAt: this.joinedAt
           });
-          // Ask host for active round state in case we joined mid-round
           this.send("REQUEST_SYNC", { from: this.clientId });
           resolve({ roomCode: this.roomCode, clientId: this.clientId });
         } else if ((status === "CHANNEL_ERROR" || status === "TIMED_OUT") && !settled) {
@@ -170,8 +272,14 @@ export class SupabaseRoom {
     }
     this.players = [];
     this.isHost = false;
+    this.roundNumber = 0;
+    this.lastDefuserId = null;
+    this.rotationQueue = [];
+    this.cyclePlayed = [];
     this.activeRoundId = null;
-    this.currentRoles = {};
+    this.currentRoles = Object.freeze({});
+    this.lobbyDifficulty = "veteran";
+    this._defuserOfflineNotified = false;
   }
 
   _handlePresenceSync() {
@@ -185,7 +293,9 @@ export class SupabaseRoom {
         list.push({
           clientId: p.clientId || key,
           callsign: p.callsign || "OPERATOR",
-          patchId: p.patchId || "crosshair",
+          patchId: p.patchId || "op_eod",
+          avatarData: p.avatarData || "",
+          stats: p.stats || null,
           joinedAt: p.joinedAt || 0
         });
       }
@@ -197,6 +307,21 @@ export class SupabaseRoom {
     if (this.cb.onPlayersChange) {
       this.cb.onPlayersChange(this.players, this.isHost);
     }
+
+    // Detect if the assigned Defuser disconnected mid-round
+    if (this.activeRoundId && this.currentRoles) {
+      const defuserId = Object.keys(this.currentRoles).find(id => this.currentRoles[id] === "defuser");
+      if (defuserId) {
+        const defuserPresent = this.players.some(p => p.clientId === defuserId);
+        if (!defuserPresent && !this._defuserOfflineNotified) {
+          this._defuserOfflineNotified = true;
+          if (this.cb.onDefuserDisconnect) this.cb.onDefuserDisconnect(true);
+        } else if (defuserPresent && this._defuserOfflineNotified) {
+          this._defuserOfflineNotified = false;
+          if (this.cb.onDefuserDisconnect) this.cb.onDefuserDisconnect(false);
+        }
+      }
+    }
   }
 
   send(event, payload) {
@@ -204,39 +329,57 @@ export class SupabaseRoom {
     this.channel.send({ type: "broadcast", event, payload }).catch(() => {});
   }
 
+  hostSyncDifficulty(difficulty) {
+    if (!this.isHost || !this._connected) return;
+    this.lobbyDifficulty = difficulty;
+    this.send("LOBBY_SETTINGS", { difficulty });
+  }
+
+  _onLobbySettings(payload) {
+    if (!payload || !payload.difficulty) return;
+    this.lobbyDifficulty = payload.difficulty;
+    if (this.cb.onLobbySettings) this.cb.onLobbySettings(payload);
+  }
+
+  clearActiveRound() {
+    this.activeRoundId = null;
+    this._defuserOfflineNotified = false;
+  }
+
   /**
-   * Host launches a new round with fresh seed & automatically rotated random roles.
+   * Host launches a new round with fresh random seed & locked automatic role rotation.
+   * Roles cannot be chosen or overridden by the host or any player.
    */
-  hostStartRound(difficulty = "veteran", customSeed = "") {
+  hostStartRound(difficulty = "veteran") {
     if (!this.isHost || !this._connected) return;
     if (this.players.length < 2) {
       if (this.cb.onError) this.cb.onError("Need at least 2 players in room to start Live Multiplayer.");
       return;
     }
-    this.roundNumber += 1;
-    const seed = (customSeed && customSeed.trim().length >= 4)
-      ? customSeed.trim().toUpperCase()
-      : randomSeedCode(6);
-
+    const nextRound = this.roundNumber + 1;
+    const seed = randomSeedCode(6);
     const ids = this.players.map(p => p.clientId);
-    const roles = assignRoundRoles(ids, {
-      seed,
-      roundNumber: this.roundNumber,
-      lastDefuserId: this.lastDefuserId
-    });
-    const newDefuser = Object.keys(roles).find(k => roles[k] === "defuser") || null;
-    this.lastDefuserId = newDefuser;
 
-    const roundId = `R${this.roundNumber}_${seed}_${Date.now().toString(36)}`;
+    const { roles, defuserId, nextQueue, nextCyclePlayed } = assignRoundRoles(ids, {
+      seed: `${this.roomCode}_${seed}`,
+      roundNumber: nextRound,
+      lastDefuserId: this.lastDefuserId,
+      rotationQueue: this.rotationQueue,
+      cyclePlayed: this.cyclePlayed
+    });
+
+    const roundId = `R${nextRound}_${seed}_${Date.now().toString(36)}`;
     const payload = {
       roundId,
-      roundNumber: this.roundNumber,
+      roundNumber: nextRound,
       seed,
       difficulty,
       roles,
       totalPlayers: ids.length,
       playerNames: Object.fromEntries(this.players.map(p => [p.clientId, p.callsign])),
-      lastDefuserId: this.lastDefuserId
+      lastDefuserId: defuserId,
+      rotationQueue: nextQueue,
+      cyclePlayed: nextCyclePlayed
     };
     this.send("ROUND_START", payload);
   }
@@ -245,9 +388,12 @@ export class SupabaseRoom {
     if (!payload || !payload.roundId) return;
     if (payload.roundId === this.activeRoundId) return; // guard duplicate delivery
     this.activeRoundId = payload.roundId;
+    this._defuserOfflineNotified = false;
     this.roundNumber = payload.roundNumber || (this.roundNumber + 1);
     this.lastDefuserId = payload.lastDefuserId || this.lastDefuserId;
-    this.currentRoles = payload.roles || {};
+    this.rotationQueue = Array.isArray(payload.rotationQueue) ? payload.rotationQueue.slice() : [];
+    this.cyclePlayed = Array.isArray(payload.cyclePlayed) ? payload.cyclePlayed.slice() : [];
+    this.currentRoles = Object.freeze({ ...(payload.roles || {}) });
     if (this.cb.onRoundStart) this.cb.onRoundStart(payload);
   }
 
@@ -267,17 +413,34 @@ export class SupabaseRoom {
   }
 
   _onRequestSync(payload) {
-    if (!this.isHost || !this.activeRoundId) return;
+    if (!this.isHost) return;
     if (payload && payload.from === this.clientId) return;
+    // Always share current lobby difficulty with newly joined players
+    this.send("LOBBY_SETTINGS", { difficulty: this.lobbyDifficulty });
+    if (!this.activeRoundId) return;
     if (this.cb.getSyncSnapshot) {
       const snap = this.cb.getSyncSnapshot();
-      if (snap) this.send("STATE_SYNC", { target: payload.from, ...snap });
+      if (snap) {
+        this.send("STATE_SYNC", {
+          target: payload.from,
+          lastDefuserId: this.lastDefuserId,
+          rotationQueue: this.rotationQueue,
+          cyclePlayed: this.cyclePlayed,
+          ...snap
+        });
+      }
     }
   }
 
   _onStateSync(payload) {
     if (!payload || (payload.target && payload.target !== this.clientId)) return;
     if (this.activeRoundId) return; // already in round
+    this.activeRoundId = payload.roundId || this.activeRoundId;
+    this.roundNumber = payload.roundNumber || this.roundNumber;
+    this.lastDefuserId = payload.lastDefuserId || this.lastDefuserId;
+    this.rotationQueue = Array.isArray(payload.rotationQueue) ? payload.rotationQueue.slice() : [];
+    this.cyclePlayed = Array.isArray(payload.cyclePlayed) ? payload.cyclePlayed.slice() : [];
+    this.currentRoles = Object.freeze({ ...(payload.roles || {}) });
     if (this.cb.onStateSync) this.cb.onStateSync(payload);
   }
 }

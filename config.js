@@ -1,15 +1,14 @@
 /**
- * Deadman's Circuit v8 — Configuration & Constants
- * Optional: Paste your public Supabase Project URL & anon/publishable key below
- * to enable 1-click Supabase Realtime lobbies without manual key entry.
+ * Deadman's Circuit v8.5 — Configuration & Constants
+ * Preconfigured with Supabase Realtime (Broadcast + Presence) for 1-click lobbies.
  * (No database tables required — Broadcast & Presence work out of the box.)
  */
 export const SUPABASE_CONFIG = {
-  url: "",
-  anonKey: ""
+  url: "https://tsrikcyaqfubofkuyzna.supabase.co",
+  anonKey: "sb_publishable_B6iYM1uSaJT6H8qVxdDiww_10zDINpZ"
 };
 
-export const APP_VERSION = "8.0.0";
+export const APP_VERSION = "8.5.0";
 export const APP_TITLE = "Deadman's Circuit";
 export const PROFILE_STORAGE_KEY = "deadmans_circuit_profile_v8";
 export const CONFIG_STORAGE_KEY = "deadmans_circuit_sb_cfg_v8";

@@ -92,14 +92,14 @@
 
           <!-- TAB 3: SUPABASE LIVE (Realtime Broadcast + Presence) -->
           <div id="panel-live" class="field-group hidden">
-            <div class="inline-row">
+            <div id="sb-cred-row" class="inline-row">
               <div class="field-group" style="flex:1;">
                 <label for="sb-url">Supabase Project URL</label>
                 <input type="text" id="sb-url" placeholder="https://xxxx.supabase.co" />
               </div>
               <div class="field-group" style="flex:1;">
                 <label for="sb-key">Anon / Publishable Key</label>
-                <input type="password" id="sb-key" placeholder="eyJ..." />
+                <input type="password" id="sb-key" placeholder="sb_publishable_..." />
               </div>
             </div>
             <div class="inline-row">
@@ -110,10 +110,11 @@
               <button type="button" id="sb-connect-btn" class="btn primary small" style="margin-top:14px;">Join / Create</button>
               <button type="button" id="sb-copy-invite-btn" class="btn small hidden" style="margin-top:14px;">📋 Invite Link</button>
               <button type="button" id="sb-disconnect-btn" class="btn danger small hidden" style="margin-top:14px;">Leave</button>
+              <button type="button" id="sb-edit-profile-btn" class="btn small" style="margin-top:14px;" title="Edit Name &amp; Avatar">✏ Profile</button>
             </div>
-            <div id="sb-status" class="muted">Disconnected · Roles auto-shuffle &amp; rotate every round.</div>
+            <div id="sb-status" class="muted">Server Ready · Roles are locked &amp; randomly rotated every round (no manual switching).</div>
             <div id="sb-players-list" class="sb-players"><div class="muted">Not connected to a room.</div></div>
-            <button type="button" id="sb-start-btn" class="btn primary" disabled>Deploy Round (Auto-Shuffle Roles)</button>
+            <button type="button" id="sb-start-btn" class="btn primary" disabled>Deploy Round (Locked Random Rotation)</button>
           </div>
         </div>
 
@@ -190,7 +191,13 @@
           <span> · </span>
           <span id="exp-rev-badge">REV-000</span>
         </div>
-        <div id="exp-squad-info" class="muted">SEED</div>
+        <div class="hud-pill-group">
+          <span id="exp-strikes" class="hud-strikes">✕ 0/3</span>
+          <span>|</span>
+          <span id="exp-solved">MODULES 0/5</span>
+          <span>|</span>
+          <span id="exp-squad-info" class="muted">SEED</span>
+        </div>
         <button type="button" id="exp-abort-btn" class="btn small danger">Leave Round</button>
       </div>
       <div id="expert-book-mount"></div>
@@ -217,7 +224,13 @@
               <div class="xp-bar-track"><div id="prof-xp-bar" class="xp-bar-fill"></div></div>
               <small id="prof-xp-text" class="muted"></small>
             </div>
-            <label style="margin-top:6px;">Tactical Patch</label>
+            <label style="margin-top:6px;">Operator Avatar &amp; Custom Photo</label>
+            <div class="avatar-upload-bar">
+              <span id="prof-avatar-preview" class="avatar-preview"></span>
+              <input type="file" id="prof-avatar-file" accept="image/*" class="hidden" />
+              <button type="button" id="prof-avatar-upload-btn" class="btn small">📷 Upload Photo</button>
+              <button type="button" id="prof-avatar-clear-btn" class="btn small danger hidden">✕ Clear</button>
+            </div>
             <div id="prof-patch-grid" class="patch-grid"></div>
           </div>
 
@@ -232,6 +245,33 @@
           <label>Recent Missions (Last 8)</label>
           <div id="prof-history-list" class="hist-list"></div>
         </div>
+      </div>
+    </div>
+
+    <!-- ===================================================================
+         FIRST-TIME OPERATOR SETUP MODAL
+         =================================================================== -->
+    <div id="setup-modal" class="modal-backdrop hidden">
+      <div class="modal-card" style="max-width:500px;">
+        <div class="modal-head">
+          <h2>OPERATOR IDENTITY SETUP</h2>
+          <button type="button" id="setup-skip-btn" class="btn small">Skip</button>
+        </div>
+        <div class="field-group">
+          <label for="setup-callsign-input">Choose Your Callsign</label>
+          <input type="text" id="setup-callsign-input" maxlength="14" placeholder="e.g. VIPER, GHOST, NOVA" />
+        </div>
+        <div class="field-group">
+          <label>Select Avatar or Upload Photo</label>
+          <div class="avatar-upload-bar">
+            <span id="setup-avatar-preview" class="avatar-preview"></span>
+            <input type="file" id="setup-avatar-file" accept="image/*" class="hidden" />
+            <button type="button" id="setup-avatar-upload-btn" class="btn small">📷 Upload Photo</button>
+            <button type="button" id="setup-avatar-clear-btn" class="btn small danger hidden">✕ Clear</button>
+          </div>
+          <div id="setup-patch-grid" class="patch-grid"></div>
+        </div>
+        <button type="button" id="setup-confirm-btn" class="btn primary" style="margin-top:4px; padding:10px;">CONFIRM IDENTITY &amp; ENTER LOBBY</button>
       </div>
     </div>
 

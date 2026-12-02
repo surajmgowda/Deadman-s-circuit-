@@ -14,13 +14,15 @@ import {
   SIMON_COLORS
 } from "./rules.js";
 import {
+  PATCHES,
+  MEDALS,
   loadProfile,
   saveProfile,
   getRankInfo,
+  getCompactStats,
   recordMissionResult,
-  PATCHES,
-  MEDALS,
-  getPatchSvg
+  renderAvatarHtml,
+  compressAvatarFile
 } from "./profile.js";
 import { BookManual } from "./book.js";
 import { SupabaseRoom, computeVoiceCoopRoles } from "./multiplayer.js";
@@ -200,6 +202,8 @@ const ui = {
   // Expert HUD
   expRoleBadge: $("exp-role-badge"),
   expRevBadge: $("exp-rev-badge"),
+  expStrikes: $("exp-strikes"),
+  expSolved: $("exp-solved"),
   expSquadInfo: $("exp-squad-info"),
   expAbortBtn: $("exp-abort-btn"),
 
@@ -215,6 +219,21 @@ const ui = {
   profPatchGrid: $("prof-patch-grid"),
   profMedalsGrid: $("prof-medals-grid"),
   profHistoryList: $("prof-history-list"),
+  profAvatarPreview: $("prof-avatar-preview"),
+  profAvatarFile: $("prof-avatar-file"),
+  profAvatarUploadBtn: $("prof-avatar-upload-btn"),
+  profAvatarClearBtn: $("prof-avatar-clear-btn"),
+  sbEditProfileBtn: $("sb-edit-profile-btn"),
+
+  setupModal: $("setup-modal"),
+  setupSkipBtn: $("setup-skip-btn"),
+  setupCallsignInput: $("setup-callsign-input"),
+  setupAvatarPreview: $("setup-avatar-preview"),
+  setupAvatarFile: $("setup-avatar-file"),
+  setupAvatarUploadBtn: $("setup-avatar-upload-btn"),
+  setupAvatarClearBtn: $("setup-avatar-clear-btn"),
+  setupPatchGrid: $("setup-patch-grid"),
+  setupConfirmBtn: $("setup-confirm-btn"),
 
   debriefModal: $("debrief-modal"),
   debriefBanner: $("debrief-banner"),
@@ -345,16 +364,14 @@ function refreshVoicePreview() {
     return;
   }
 
-  const { roles, roundSeed } = computeVoiceCoopRoles(unique, baseSeed, roundNum);
-  const me = ui.voiceMyNameSelect.value;
-  const myRole = roles[me] || "expert1";
+  const { roundSeed } = computeVoiceCoopRoles(unique, baseSeed, roundNum);
   ui.voiceRolePreview.innerHTML = `
     <div class="role-preview-row">
       <span>Round #${roundNum} Seed: <strong>${roundSeed}</strong></span>
-      <span>Your Auto Role: <strong class="${myRole === "defuser" ? "defuser-col" : "expert-col"}">${myRole.toUpperCase()}</strong></span>
+      <span>Roles: <strong class="defuser-col">🔒 LOCKED RANDOM ROTATION</strong></span>
     </div>
-    <div class="role-preview-chips">
-      ${Object.entries(roles).map(([n, r]) => `<span class="mini-chip ${r === "defuser" ? "def" : "exp"}">${n} → ${r.toUpperCase()}</span>`).join("")}
+    <div class="muted" style="font-size:11px; margin-top:4px;">
+      ${unique.length}P Squad (${unique.join(", ")}) — Every player rotates through Defuser in a random cycle. Roles reveal on deploy and cannot be changed.
     </div>
   `;
 }
@@ -364,18 +381,28 @@ function refreshVoicePreview() {
 // ===========================================================================
 const sbRoom = new SupabaseRoom({
   onPlayersChange: (players, isHost) => {
-    ui.sbPlayersList.innerHTML = players.map((p, idx) => `
+    ui.sbPlayersList.innerHTML = players.map((p, idx) => {
+      const st = p.stats || {};
+      const rankTxt = st.rank ? `${st.insignia || "I"} · ${st.rank}` : "I · Recruit";
+      const recTxt = (typeof st.wins === "number")
+        ? `${st.wins}W-${st.losses || 0}L (${st.winRate || 0}%)${st.bestStreak >= 2 ? ` · 🔥${st.bestStreak}` : ""}`
+        : "0W-0L";
+      return `
       <div class="sb-player-row">
-        <span class="sb-patch">${getPatchSvg(p.patchId)}</span>
-        <span class="sb-name">${p.callsign}${p.clientId === sbRoom.clientId ? " (YOU)" : ""}</span>
+        <span class="sb-patch">${renderAvatarHtml(p.avatarData, p.patchId, p.callsign)}</span>
+        <div class="sb-player-meta">
+          <span class="sb-name"><strong>${p.callsign}</strong>${p.clientId === sbRoom.clientId ? " (YOU)" : ""}</span>
+          <span class="sb-stats-line"><strong>${rankTxt}</strong> · ${recTxt}</span>
+        </div>
         <span class="sb-badge">${idx === 0 ? "HOST" : "READY"}</span>
       </div>
-    `).join("") || `<div class="muted">Waiting for squadmates...</div>`;
+    `;
+    }).join("") || `<div class="muted">Waiting for squadmates...</div>`;
 
-    ui.sbStatus.textContent = `Room ${sbRoom.roomCode} · ${players.length}/4 Connected · ${isHost ? "You are HOST" : "Waiting for Host"}`;
+    ui.sbStatus.textContent = `Room ${sbRoom.roomCode} · ${players.length}/4 Connected · ${isHost ? "You are HOST" : "Waiting for Host"} · 🔒 Roles Locked (Random Rotation)`;
     ui.sbStartBtn.disabled = !isHost || players.length < 2;
     ui.sbStartBtn.textContent = isHost
-      ? (players.length < 2 ? "Waiting for 2+ Players..." : "Deploy Round (Auto-Shuffle Roles)")
+      ? (players.length < 2 ? "Waiting for 2+ Players..." : "Deploy Round (Locked Random Rotation)")
       : "Waiting for Host to Deploy...";
   },
   onRoundStart: (payload) => {
@@ -398,25 +425,59 @@ const sbRoom = new SupabaseRoom({
       endRound(payload.data.won, payload.data.reason, true);
     } else if (payload.type === "STRIKE") {
       if (gameState.role !== "defuser") {
+        gameState.strikes = payload.data.strikes ?? (gameState.strikes + 1);
+        const solvedNow = gameState.remoteSolvedCount || 0;
+        updateExpertHud(gameState.strikes, gameState.maxStrikes, solvedNow);
         SFX.strike();
-        showToast(`⚠ STRIKE ${payload.data.strikes}/${gameState.maxStrikes} — Check STRIKE OVERRIDE rules!`, true);
+        showToast(`⚠ STRIKE ${gameState.strikes}/${gameState.maxStrikes} — Check STRIKE OVERRIDE rules!`, true);
       }
     } else if (payload.type === "MODULE_SOLVED") {
       if (gameState.role !== "defuser") {
+        gameState.remoteSolvedCount = payload.data.solvedCount ?? ((gameState.remoteSolvedCount || 0) + 1);
+        updateExpertHud(gameState.strikes, gameState.maxStrikes, gameState.remoteSolvedCount);
         SFX.moduleSolved();
-        showToast(`✓ Defuser solved ${payload.data.modId.toUpperCase()} (${payload.data.solvedCount}/5)`);
+        showToast(`✓ Defuser solved ${payload.data.modId.toUpperCase()} (${gameState.remoteSolvedCount}/5)`);
       }
+    }
+  },
+  onLobbySettings: (payload) => {
+    if (!payload || !payload.difficulty || !DIFFICULTIES[payload.difficulty]) return;
+    if (selectedDiff !== payload.difficulty) {
+      selectedDiff = payload.difficulty;
+      ui.diffBtns.forEach(b => b.classList.toggle("active", b.dataset.diff === selectedDiff));
+      ui.diffDesc.textContent = DIFFICULTIES[selectedDiff].desc;
+      if (!sbRoom.isHost) {
+        showToast(`Host set difficulty: ${DIFFICULTIES[selectedDiff].label}`);
+      }
+    }
+  },
+  onDefuserDisconnect: (isOffline) => {
+    if (!gameState.active || gameState.role === "defuser") return;
+    if (isOffline) {
+      SFX.strike();
+      ui.expSquadInfo.textContent = "⚠ DEFUSER OFFLINE";
+      ui.expSquadInfo.classList.add("danger");
+      showToast("⚠ Defuser disconnected from the room! Wait for reconnect or Leave Round.", true);
+    } else {
+      ui.expSquadInfo.textContent = `SEED: ${gameState.seed} · ${gameState.totalPlayers}P SQUAD`;
+      ui.expSquadInfo.classList.remove("danger");
+      showToast("✓ Defuser reconnected!");
     }
   },
   getSyncSnapshot: () => {
     if (!gameState.active) return null;
+    const solvedCount = gameState.bomb
+      ? Object.values(gameState.bomb.modules).filter(m => m.solved).length
+      : (gameState.remoteSolvedCount || 0);
     return {
       roundId: sbRoom.activeRoundId,
       roundNumber: gameState.roundNumber,
       seed: gameState.seed,
       difficulty: gameState.difficulty,
       roles: sbRoom.currentRoles,
-      totalPlayers: gameState.totalPlayers
+      totalPlayers: gameState.totalPlayers,
+      strikes: gameState.strikes,
+      solvedCount
     };
   },
   onStateSync: (snap) => {
@@ -432,6 +493,11 @@ const sbRoom = new SupabaseRoom({
       difficulty: snap.difficulty || "veteran",
       squadRoles: snap.roles
     });
+    if (myRole.startsWith("expert")) {
+      gameState.strikes = snap.strikes || 0;
+      gameState.remoteSolvedCount = snap.solvedCount || 0;
+      updateExpertHud(gameState.strikes, gameState.maxStrikes, gameState.remoteSolvedCount);
+    }
   },
   onError: (msg) => showToast(msg, true)
 });
@@ -487,7 +553,10 @@ function startRound({ mode, role, totalPlayers, roundNumber, baseSeed, seed, dif
     expertBook.setData(ruleBook, role, totalPlayers);
     ui.expRoleBadge.textContent = `${role.toUpperCase()} · ROUND #${roundNumber}`;
     ui.expRevBadge.textContent = `${ruleBook.revision} · ${difficulty.toUpperCase()}`;
+    gameState.remoteSolvedCount = 0;
     ui.expSquadInfo.textContent = `SEED: ${seed} · ${totalPlayers}P SQUAD`;
+    ui.expSquadInfo.classList.remove("danger");
+    updateExpertHud(0, diffCfg.maxStrikes, 0);
     scene3d.mode = "lobby"; // idle background behind book
   } else {
     // Defuser or Solo Practice View — Live 3D PBR Bomb
@@ -587,6 +656,13 @@ function stepSimulation(dt) {
   }
 
   updateDefuserHud();
+}
+
+function updateExpertHud(strikes, maxStrikes, solvedCount) {
+  if (!ui.expStrikes || !ui.expSolved) return;
+  ui.expStrikes.textContent = `✕ ${strikes}/${maxStrikes}`;
+  ui.expStrikes.classList.toggle("danger", strikes > 0);
+  ui.expSolved.textContent = `MODULES ${solvedCount}/5`;
 }
 
 function updateDefuserHud() {
@@ -785,6 +861,7 @@ function endRound(won, reason, fromRemote = false) {
   if (gameState.mode === "live" && !fromRemote) {
     sbRoom.broadcastGameEvent("GAME_OVER", { won, reason });
   }
+  sbRoom.clearActiveRound();
 
   if (won) {
     SFX.defused();
@@ -806,6 +883,7 @@ function endRound(won, reason, fromRemote = false) {
     revision: gameState.ruleBook.revision
   });
   refreshProfileChip();
+  syncLiveProfile();
 
   // Populate Mission Debrief Modal
   ui.debriefBanner.textContent = won ? "BOMB DEFUSED" : "DETONATION";
@@ -844,11 +922,51 @@ function endRound(won, reason, fromRemote = false) {
 // ===========================================================================
 // PROFILE MODAL & CHIP RENDERING
 // ===========================================================================
+function syncLiveProfile() {
+  if (sbRoom.isConnected()) {
+    sbRoom.updatePresence({
+      callsign: profile.callsign,
+      patchId: profile.patchId,
+      avatarData: profile.avatarData || "",
+      stats: getCompactStats(profile)
+    });
+  }
+}
+
 function refreshProfileChip() {
   const rank = getRankInfo(profile.xp);
-  ui.profileChipPatch.innerHTML = getPatchSvg(profile.patchId);
+  const total = profile.wins + profile.losses;
+  const winRate = total ? Math.round((profile.wins / total) * 100) : 0;
+  ui.profileChipPatch.innerHTML = renderAvatarHtml(profile.avatarData, profile.patchId, profile.callsign);
   ui.profileChipName.textContent = profile.callsign;
-  ui.profileChipRank.textContent = `${rank.current.name} · ${profile.xp} XP`;
+  ui.profileChipRank.textContent = `${rank.current.name} · ${profile.wins}W-${profile.losses}L (${winRate}%)`;
+}
+
+function renderAvatarPicker(gridEl, previewEl, clearBtn, onSelect) {
+  previewEl.innerHTML = renderAvatarHtml(profile.avatarData, profile.patchId, profile.callsign);
+  clearBtn.classList.toggle("hidden", !profile.avatarData);
+  gridEl.innerHTML = PATCHES.map(p => `
+    <button type="button" class="patch-opt ${!profile.avatarData && p.id === profile.patchId ? "selected" : ""}" data-patch="${p.id}" title="${p.name}">
+      ${p.svg}
+    </button>
+  `).join("");
+  gridEl.querySelectorAll(".patch-opt").forEach(btn => {
+    btn.addEventListener("click", () => {
+      profile.patchId = btn.dataset.patch;
+      profile.avatarData = "";
+      saveProfile(profile);
+      refreshProfileChip();
+      syncLiveProfile();
+      onSelect();
+      SFX.click();
+    });
+  });
+}
+
+function openSetupModal() {
+  ui.setupCallsignInput.value = profile.callsign;
+  renderAvatarPicker(ui.setupPatchGrid, ui.setupAvatarPreview, ui.setupAvatarClearBtn, openSetupModal);
+  ui.setupModal.classList.remove("hidden");
 }
 
 function openProfileModal() {
@@ -862,27 +980,19 @@ function openProfileModal() {
 
   const total = profile.wins + profile.losses;
   const winRate = total ? Math.round((profile.wins / total) * 100) : 0;
+  const bestTime = profile.bestTimeLeft ? formatClock(profile.bestTimeLeft) : "--:--";
   ui.profStatsGrid.innerHTML = `
     <div><span>Defusals</span><strong>${profile.wins}</strong></div>
     <div><span>Detonations</span><strong>${profile.losses}</strong></div>
     <div><span>Win Rate</span><strong>${winRate}%</strong></div>
     <div><span>Flawless</span><strong>${profile.flawlessWins}</strong></div>
+    <div><span>Streak</span><strong>${profile.currentStreak || 0} (Best ${profile.bestStreak || 0})</strong></div>
+    <div><span>Best Time</span><strong>${bestTime}</strong></div>
+    <div><span>Defuser</span><strong>${profile.defuserWins || 0}/${profile.defuserPlayed || 0}</strong></div>
+    <div><span>Expert</span><strong>${profile.expertWins || 0}/${profile.expertPlayed || 0}</strong></div>
   `;
 
-  ui.profPatchGrid.innerHTML = PATCHES.map(p => `
-    <button type="button" class="patch-opt ${p.id === profile.patchId ? "selected" : ""}" data-patch="${p.id}" title="${p.name}">
-      ${p.svg}
-    </button>
-  `).join("");
-  ui.profPatchGrid.querySelectorAll(".patch-opt").forEach(btn => {
-    btn.addEventListener("click", () => {
-      profile.patchId = btn.dataset.patch;
-      saveProfile(profile);
-      refreshProfileChip();
-      openProfileModal();
-      SFX.click();
-    });
-  });
+  renderAvatarPicker(ui.profPatchGrid, ui.profAvatarPreview, ui.profAvatarClearBtn, openProfileModal);
 
   ui.profMedalsGrid.innerHTML = MEDALS.map(m => {
     const unlocked = profile.medals.includes(m.id);
@@ -919,9 +1029,16 @@ ui.tabBtns.forEach(btn => {
 
 ui.diffBtns.forEach(btn => {
   btn.addEventListener("click", () => {
+    if (sbRoom.isConnected() && !sbRoom.isHost) {
+      showToast("Only the room Host can change Live difficulty.", true);
+      return;
+    }
     selectedDiff = btn.dataset.diff;
     ui.diffBtns.forEach(b => b.classList.toggle("active", b.dataset.diff === selectedDiff));
     ui.diffDesc.textContent = DIFFICULTIES[selectedDiff].desc;
+    if (sbRoom.isConnected() && sbRoom.isHost) {
+      sbRoom.hostSyncDifficulty(selectedDiff);
+    }
     SFX.click();
   });
 });
@@ -994,14 +1111,17 @@ ui.sbConnectBtn.addEventListener("click", async () => {
       anonKey: key,
       roomCode,
       callsign: profile.callsign,
-      patchId: profile.patchId
+      patchId: profile.patchId,
+      avatarData: profile.avatarData || "",
+      stats: getCompactStats(profile)
     });
     ui.sbConnectBtn.classList.add("hidden");
     ui.sbDisconnectBtn.classList.remove("hidden");
     ui.sbCopyInviteBtn.classList.remove("hidden");
+    sbRoom.lobbyDifficulty = selectedDiff;
     showToast(`Joined Room ${sbRoom.roomCode}!`);
   } catch (err) {
-    ui.sbStatus.textContent = "Disconnected";
+    ui.sbStatus.textContent = SUPABASE_CONFIG.url ? "Server Ready · Roles are locked & randomly rotated every round." : "Disconnected";
     showToast(err.message || "Failed to connect to Supabase.", true);
   }
 });
@@ -1012,13 +1132,25 @@ ui.sbDisconnectBtn.addEventListener("click", async () => {
   ui.sbDisconnectBtn.classList.add("hidden");
   ui.sbCopyInviteBtn.classList.add("hidden");
   ui.sbPlayersList.innerHTML = `<div class="muted">Not connected to a room.</div>`;
-  ui.sbStatus.textContent = "Disconnected";
+  ui.sbStatus.textContent = SUPABASE_CONFIG.url ? "Server Ready · Roles are locked & randomly rotated every round." : "Disconnected";
   ui.sbStartBtn.disabled = true;
   SFX.click();
 });
 
-ui.sbCopyInviteBtn.addEventListener("click", () => {
+ui.sbCopyInviteBtn.addEventListener("click", async () => {
   const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(sbRoom.roomCode)}`;
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: "Deadman's Circuit — Join My Squad",
+        text: `Join my Deadman's Circuit room (${sbRoom.roomCode})!`,
+        url: inviteUrl
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+  }
   navigator.clipboard?.writeText(inviteUrl).then(
     () => showToast(`Invite link copied for Room ${sbRoom.roomCode}!`),
     () => showToast(`Room Code: ${sbRoom.roomCode}`)
@@ -1052,11 +1184,80 @@ ui.profSaveBtn.addEventListener("click", () => {
   const clean = ui.profCallsignInput.value.trim().toUpperCase().slice(0, 14);
   if (clean) {
     profile.callsign = clean;
+    profile.setupComplete = true;
     saveProfile(profile);
     refreshProfileChip();
-    showToast(`Callsign updated to ${clean}`);
+    syncLiveProfile();
+    showToast(`Profile updated: ${clean}`);
   }
   ui.profileModal.classList.add("hidden");
+});
+
+if (ui.sbEditProfileBtn) {
+  ui.sbEditProfileBtn.addEventListener("click", () => {
+    SFX.click();
+    openProfileModal();
+  });
+}
+
+async function handleAvatarUpload(fileInput, refreshFn) {
+  const file = fileInput.files?.[0];
+  fileInput.value = "";
+  if (!file) return;
+  try {
+    const dataUrl = await compressAvatarFile(file);
+    profile.avatarData = dataUrl;
+    saveProfile(profile);
+    refreshProfileChip();
+    syncLiveProfile();
+    refreshFn();
+    SFX.click();
+    showToast("Custom avatar photo saved!");
+  } catch (err) {
+    showToast(err.message || "Could not process avatar image.", true);
+  }
+}
+
+ui.profAvatarUploadBtn.addEventListener("click", () => ui.profAvatarFile.click());
+ui.profAvatarFile.addEventListener("change", () => handleAvatarUpload(ui.profAvatarFile, openProfileModal));
+ui.profAvatarClearBtn.addEventListener("click", () => {
+  profile.avatarData = "";
+  saveProfile(profile);
+  refreshProfileChip();
+  syncLiveProfile();
+  openProfileModal();
+  SFX.click();
+});
+
+ui.setupAvatarUploadBtn.addEventListener("click", () => ui.setupAvatarFile.click());
+ui.setupAvatarFile.addEventListener("change", () => handleAvatarUpload(ui.setupAvatarFile, openSetupModal));
+ui.setupAvatarClearBtn.addEventListener("click", () => {
+  profile.avatarData = "";
+  saveProfile(profile);
+  refreshProfileChip();
+  openSetupModal();
+  SFX.click();
+});
+
+ui.setupConfirmBtn.addEventListener("click", () => {
+  const clean = ui.setupCallsignInput.value.trim().toUpperCase().slice(0, 14);
+  if (clean) profile.callsign = clean;
+  profile.setupComplete = true;
+  saveProfile(profile);
+  refreshProfileChip();
+  syncLiveProfile();
+  ui.voiceRosterInput.value = `${profile.callsign}, VIPER, GHOST`;
+  refreshVoicePreview();
+  ui.setupModal.classList.add("hidden");
+  SFX.click();
+  showToast(`Welcome, ${profile.callsign}!`);
+});
+
+ui.setupSkipBtn.addEventListener("click", () => {
+  profile.setupComplete = true;
+  saveProfile(profile);
+  ui.setupModal.classList.add("hidden");
+  SFX.click();
 });
 
 ui.muteBtn.addEventListener("click", () => {
@@ -1101,6 +1302,7 @@ ui.debriefNextRoundBtn.addEventListener("click", () => {
 
 function returnToLobby() {
   gameState.active = false;
+  sbRoom.clearActiveRound();
   clearInterval(tickInterval);
   ui.hudLayer.classList.add("hidden");
   ui.expertLayer.classList.add("hidden");
@@ -1165,6 +1367,10 @@ function init() {
   } catch { /* ignore */ }
   ui.sbUrl.value = SUPABASE_CONFIG.url || savedSb.url || "";
   ui.sbKey.value = SUPABASE_CONFIG.anonKey || savedSb.anonKey || "";
+  const credRow = $("sb-cred-row");
+  if (credRow && SUPABASE_CONFIG.url && SUPABASE_CONFIG.anonKey) {
+    credRow.classList.add("hidden");
+  }
 
   // Handle ?room=CODE invite URL
   const params = new URLSearchParams(window.location.search);
@@ -1178,6 +1384,9 @@ function init() {
   }
 
   loadLobbyShowcase();
+  if (!profile.setupComplete) {
+    openSetupModal();
+  }
 }
 
 init();
