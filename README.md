@@ -7,7 +7,7 @@ A hardcore asymmetric 3D bomb defusal web game for **1–4 players**, built with
 ## Deploying to GitHub Pages (Free + Installable App)
 
 1. Create a new **Public** repository on GitHub (e.g. `deadmans-circuit`).
-2. Extract `deadmans-circuit.zip` and upload all files & folders (`index.html`, `styles.css`, `manifest.webmanifest`, `sw.js`, `js/`, `icons/`) directly to the root of your repository.
+2. Extract `deadmans-circuit.zip` and upload all files & folders (`index.html`, `styles.css`, `manifest.webmanifest`, `sw.js`, all `.js` and `.png` files) directly to the root of your repository.
 3. Open **Settings → Pages**:
    - **Source:** Deploy from a branch
    - **Branch:** `main` / `/ (root)`
@@ -33,7 +33,7 @@ A hardcore asymmetric 3D bomb defusal web game for **1–4 players**, built with
 ### 2. Supabase Live Lobby (Real-Time Sync)
 1. Create a free project at [supabase.com](https://supabase.com). No database tables or SQL needed — Realtime Broadcast & Presence work out of the box.
 2. Copy your **Project URL** and **anon / publishable key** from *Project Settings → API*.
-3. Either paste them in the **Supabase Live** tab inside the game, or hardcode them once in `js/config.js` so friends join rooms in 1 click via `?room=CODE`.
+3. Either paste them in the **Supabase Live** tab inside the game, or hardcode them once in `config.js` so friends join rooms in 1 click via `?room=CODE`.
 4. When the Host clicks **Deploy Round** or **Next Round (Rotate Roles)**, roles are shuffled automatically and synced to all connected players.
 
 ---

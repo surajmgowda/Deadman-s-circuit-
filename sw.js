@@ -1,19 +1,19 @@
-const CACHE_NAME = "deadmans-circuit-v8.0.0";
+const CACHE_NAME = "deadmans-circuit-v8.1.0-flat";
 const CORE_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./manifest.webmanifest",
-  "./icons/icon-192.png",
-  "./icons/icon-512.png",
-  "./js/config.js",
-  "./js/audio.js",
-  "./js/rules.js",
-  "./js/profile.js",
-  "./js/book.js",
-  "./js/multiplayer.js",
-  "./js/scene3d.js",
-  "./js/main.js"
+  "./icon-192.png",
+  "./icon-512.png",
+  "./config.js",
+  "./audio.js",
+  "./rules.js",
+  "./profile.js",
+  "./book.js",
+  "./multiplayer.js",
+  "./scene3d.js",
+  "./main.js"
 ];
 
 self.addEventListener("install", (event) => {
